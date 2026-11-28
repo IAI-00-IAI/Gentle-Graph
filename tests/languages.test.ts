@@ -374,6 +374,44 @@ function describeSvelte5() {
     assert(layout.symbols.some(s => s.name === "routes"), "the root layout is the routes node");
   });
 
+  it("Svelte exported props and dispatched events are the component's public surface", () => {
+    // Svelte 4 declares props with `export let` and events through a dispatcher.
+    const legacy = parseSourceFile(".", "src/lib/Counter.svelte",
+      `<script lang="ts">\n  import { createEventDispatcher } from "svelte";\n  export let title: string;\n  export let count = 0;\n  const dispatch = createEventDispatcher();\n  function inc() { dispatch("change", count + 1); }\n  function save() { dispatch("save"); }\n</script>\n<button on:click={inc}>+</button>`);
+    assert(legacy.symbols.some(s => s.name === "Counter.prop.title" && s.kind === "property"), "export let is a prop");
+    assert(legacy.symbols.some(s => s.name === "Counter.prop.count" && s.kind === "property"), "export let with a default is a prop");
+    assert(legacy.symbols.some(s => s.name === "Counter.event.change" && s.kind === "event"), "dispatched event name is public surface");
+    assert(legacy.symbols.some(s => s.name === "Counter.event.save" && s.kind === "event"), "event without a payload too");
+  });
+
+  it("a consumer passing a prop is connected to that prop, not only to the component", t => {
+    const opts = project(t, {
+      "src/lib/Card.svelte": `<script lang="ts">\n  let { title, count = 0 } = $props();\n</script>\n<article>{title}{count}</article>`,
+      "src/routes/+page.svelte": `<script lang="ts">\n  import Card from \"$lib/Card.svelte\";\n  let { data } = $props();\n</script>\n<Card title={data.name} count={3} />`
+    });
+    // The prop symbols exist today; the question is whether the consumer is an edge.
+    const [title] = graphInspect("Card.prop.title", opts);
+    assert(title, "the prop symbol is addressable");
+    assert(title.callers.some(c => c.name === "+page"),
+      "the page that passes title is a caller of that prop");
+    const [body] = graphInspect("Card", opts);
+    assert(body.callers.some(c => c.name === "+page"), "the component itself keeps its caller");
+  });
+
+  it("a consumer listening to a component event is a caller of that event", t => {
+    const opts = project(t, {
+      "src/lib/Counter.svelte": `<script>\n  import { createEventDispatcher } from "svelte";\n  const dispatch = createEventDispatcher();\n  export let label;\n  function pick() { dispatch("choose", label); }\n</script>\n<button on:click={pick}>{label}</button>`,
+      "src/routes/+page.svelte": `<script>\n  import Counter from \"$lib/Counter.svelte\";\n  function onChoose(e) { console.log(e); }\n</script>\n<Counter label=\"x\" on:choose={onChoose} />`
+    });
+    const [event] = graphInspect("Counter.event.choose", opts);
+    assert(event, "the dispatched event is addressable");
+    assert.equal(event.symbol.kind, "event");
+    assert(event.callers.some(c => c.name === "+page"), "the listener is a caller of that event");
+    // A listener must not be mistaken for a prop named `on`.
+    const [body] = graphInspect("Counter", opts);
+    assert(!body.callees.some(c => c.name.includes("prop.on")), "on:choose is not a prop");
+  });
+
   it("SvelteKit route server modules report their route namespace", () => {
     const server = parseSourceFile(".", "src/routes/(app)/shop/[id]/+page.server.ts", "export function load() {}");
     assert.equal(server.namespace, "routes/shop/:id", "+page.server.ts belongs to the same route");

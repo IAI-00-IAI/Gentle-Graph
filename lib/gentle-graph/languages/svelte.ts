@@ -27,6 +27,16 @@ const svelte4Event = /\bon:[a-z]+(?:\|[a-z]+)*\s*=\s*\{([^{}]*)\}/gi;
 const svelte5Event = /\bon(?:click|dblclick|input|change|submit|reset|keydown|keyup|keypress|focus|blur|mouseover|mouseenter|mouseleave|mousedown|mouseup|pointerdown|pointerup|touchstart|touchend|scroll|contextmenu)\s*=\s*\{([^{}]*)\}/gi;
 const handlerWord = /[A-Za-z_$]\w*/g;
 const handlerIgnored = new Set(["event", "target", "value", "true", "false", "null", "undefined", "preventDefault", "stopPropagation"]);
+const legacyProp = /^\s*export\s+let\s+([\w$]+)\s*(?::[^=;\n]+)?(?:=|;|$)/gm;
+const dispatchCall = /\bdispatch\s*\(\s*["']([\w$-]+)["']/g;
+// A component tag with its attribute list, so inline props can be read without
+// confusing them with the tag itself.
+const componentTagWithAttrs = /<([A-Z]\w*(?:\.\w+)*)\b([^>]*)>/g;
+const propAttribute = /(?:^|\s)(?:bind:)?([a-zA-Z_$][\w$-]*)\s*=/g;
+// Component event listeners: `on:choose` or `on:choose|once`.
+const componentEventAttribute = /(?:^|\s)on:([\w$-]+)/g;
+// A listener is not a prop: `on:choose={h}` must not also yield a prop `on`.
+const eventAttribute = /(?:^|\s)on:[\w$-]+(?:\|[\w-]+)*/g;
 
 // One group per rune family, first occurrence wins for the aggregate symbol.
 const runeFamilies = ["props", "state", "derived", "effect", "inspect", "bindable", "host"] as const;
@@ -105,6 +115,15 @@ export const svelte: LanguageAdapter = {
     result.namespace = namespace;
     const end = lastContentLine(content);
     add(name, "class", 0, end, true, calls);
+    // A prop passed inline makes this component a caller of that prop, so a
+    // consumer becomes an edge to the exact contract it uses, not just the file.
+    const body = result.symbols.find(s => s.name === name && s.kind === "class");
+    if (body) for (const [target, props] of inlineProps(template))
+      for (const prop of props) body.calls.push(target + ".prop." + prop);
+    // Listening to a dispatched event is the other half of the contract: the
+    // consumer becomes a caller of `Component.event.name`.
+    if (body) for (const [target, events] of inlineEvents(template))
+      for (const event of events) body.calls.push(target + ".event." + event);
     // The route itself becomes addressable, so a page, its layout and its server
     // module all resolve to one queryable node instead of three unrelated files.
     if (namespace) add(namespace, "class", 0, end, true, []);
@@ -201,4 +220,54 @@ function recordRunes(add: (name: string, kind: SymbolKind, line: number, end: nu
     const line = lineAt(scannable, match.index ?? 0);
     add(component + "." + family + "." + match[1], "const", line, line, false, []);
   }
+  recordLegacyProps(add, component, scannable);
+  recordDispatchedEvents(add, component, scannable);
+}
+
+// Svelte 4 declares a prop as `export let`. It is the same public surface as a
+// `$props()` destructuring, so it gets the same symbol shape.
+function recordLegacyProps(add: (name: string, kind: SymbolKind, line: number, end: number, exported: boolean, calls?: string[]) => unknown, component: string, scannable: string) {
+  for (const match of scannable.matchAll(legacyProp)) {
+    const line = lineAt(scannable, match.index ?? 0);
+    add(component + ".prop." + match[1], "property", line, line, true, []);
+  }
+}
+
+// A dispatched event is how a Svelte 4 component talks to its parent, so the
+// event name is part of its contract. The name is the first argument of
+// `dispatch('name')`; anything else is not statically knowable.
+function recordDispatchedEvents(add: (name: string, kind: SymbolKind, line: number, end: number, exported: boolean, calls?: string[]) => unknown, component: string, scannable: string) {
+  for (const match of scannable.matchAll(dispatchCall)) {
+    const line = lineAt(scannable, match.index ?? 0);
+    add(component + ".event." + match[1], "event", line, line, true, []);
+  }
+}
+
+// A component tag may pass props inline. Recording each one against the prop
+// symbol is what turns "this page uses Card" into "this page passes title".
+function recordPropUses(template: string, propsByComponent: Map<string, Set<string>>) {
+  for (const match of template.matchAll(componentTagWithAttrs)) {
+    const component = match[1];
+    // Drop event listeners before reading attributes, so `on:choose` is not a prop.
+    const attributes = match[2].replace(eventAttribute, " ");
+    const props = new Set<string>();
+    for (const attribute of attributes.matchAll(propAttribute)) props.add(attribute[1]);
+    if (props.size) propsByComponent.set(component, props);
+  }
+  return propsByComponent;
+}
+
+function inlineProps(template: string): Map<string, Set<string>> {
+  return recordPropUses(template, new Map());
+}
+
+// `on:name={handler}` on a component tag means this file consumes that event.
+function inlineEvents(template: string): Map<string, Set<string>> {
+  const found = new Map<string, Set<string>>();
+  for (const match of template.matchAll(componentTagWithAttrs)) {
+    const events = new Set<string>();
+    for (const attribute of match[2].matchAll(componentEventAttribute)) events.add(attribute[1]);
+    if (events.size) found.set(match[1], events);
+  }
+  return found;
 }
