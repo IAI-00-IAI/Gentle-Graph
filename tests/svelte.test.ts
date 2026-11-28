@@ -207,3 +207,21 @@ it("a renamed destructured prop keeps its public name", () => {
   assert(parsed.symbols.some(s => s.name === "B.prop.count"), "count too");
   assert(!parsed.symbols.some(s => s.name === "B.prop.t"), "the local alias is not a prop");
 });
+
+it("a shorthand prop is still a prop", () => {
+  // `<Card {session} />` is sugar for `<Card session={session} />`.
+  const parsed = parseSourceFile(".", "src/routes/+page.svelte",
+    '<script>\n  import Card from "$lib/Card.svelte";\n</script>\n<Card {session} highlighted />');
+  const body = parsed.symbols.find(s => s.name === "+page");
+  assert(body, "the page component exists");
+  assert(body.calls.includes("Card.prop.session"), "the shorthand prop is an edge");
+  assert(body.calls.includes("Card.prop.highlighted"), "the boolean shorthand too");
+  assert(!body.calls.includes("Card.prop.import"), "an import must not become a prop");
+});
+
+it("an explicit prop and a shorthand prop of the same name are one edge", () => {
+  const parsed = parseSourceFile(".", "src/routes/+page.svelte",
+    '<script>\n  import Card from "$lib/Card.svelte";\n</script>\n<Card session={a} {session} />');
+  const body = parsed.symbols.find(s => s.name === "+page")!;
+  assert.equal(body.calls.filter(c => c === "Card.prop.session").length, 1, "deduplicated");
+});

@@ -33,6 +33,13 @@ const dispatchCall = /\bdispatch\s*\(\s*["']([\w$-]+)["']/g;
 // confusing them with the tag itself.
 const componentTagWithAttrs = /<([A-Z]\w*(?:\.\w+)*)\b([^>]*)>/g;
 const propAttribute = /(?:^|\s)(?:bind:)?([a-zA-Z_$][\w$-]*)\s*=/g;
+// Shorthand: `<Card {session} />` is sugar for `<Card session={session} />`.
+const shorthandProp = /(?:^|\s)\{([a-zA-Z_$][\w$]*)\}/g;
+// A bare attribute is a boolean prop: `<Card highlighted />`. Directives
+// (`on:`, `bind:`, `use:`, `class:`, `transition:`, `in:`, `out:`, `animate:`,
+// `let:`, `style:`) are not props.
+const booleanProp = /(?:^|\s)([a-zA-Z_$][\w$-]*)(?=\s|\/?$)/g;
+const directive = /^(?:on|bind|use|class|transition|in|out|animate|let|style):/;
 // Component event listeners: `on:choose` or `on:choose|once`.
 const componentEventAttribute = /(?:^|\s)on:([\w$-]+)/g;
 // A listener is not a prop: `on:choose={h}` must not also yield a prop `on`.
@@ -256,6 +263,11 @@ function recordPropUses(template: string, propsByComponent: Map<string, Set<stri
     const attributes = match[2].replace(eventAttribute, " ");
     const props = new Set<string>();
     for (const attribute of attributes.matchAll(propAttribute)) props.add(attribute[1]);
+    // `{name}` passes the local binding as a prop of the same name.
+    for (const attribute of attributes.matchAll(shorthandProp)) props.add(attribute[1]);
+    // A bare attribute passes `true`.
+    for (const attribute of attributes.matchAll(booleanProp))
+      if (!directive.test(attribute[1])) props.add(attribute[1]);
     if (props.size) propsByComponent.set(component, props);
   }
   return propsByComponent;
