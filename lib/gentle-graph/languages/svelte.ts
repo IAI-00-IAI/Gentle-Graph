@@ -210,7 +210,11 @@ function recordRunes(add: (name: string, kind: SymbolKind, line: number, end: nu
     add(component + "." + family, family === "props" || family === "bindable" ? "property" : "const", line, line, family === "props" || family === "bindable", []);
   }
   if (props) for (const prop of props[1].split(",")) {
-    const propName = prop.trim().split(/[=:]/)[0].trim().replace(/^\.\.\./, "");
+    const entry = prop.trim();
+    // A rest element collects unknown props; it declares no named one.
+    if (entry.startsWith("...")) continue;
+    // `{ title: t }` declares the public prop `title`, not the local alias `t`.
+    const propName = entry.split("=")[0].split(":")[0].trim();
     if (!propName || !/^[\w$]+$/.test(propName)) continue;
     add(component + ".prop." + propName, "property", lineAt(scannable, props.index), lineAt(scannable, props.index), true, []);
   }

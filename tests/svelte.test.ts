@@ -188,3 +188,22 @@ function describeSvelte5() {
   });
 }
 
+
+it("a rest element is not a named prop", () => {
+  // `{...rest}` collects unknown props; it does not declare one called "rest".
+  const parsed = parseSourceFile(".", "src/lib/A.svelte",
+    '<script lang="ts">\n  let { title, ...rest } = $props();\n</script>');
+  assert(parsed.symbols.some(s => s.name === "A.prop.title"), "a named prop is kept");
+  assert(!parsed.symbols.some(s => s.name === "A.prop.rest"), "the rest binding is not a prop");
+  const onlyRest = parseSourceFile(".", "src/lib/B.svelte", '<script>let { ...all } = $props();</script>');
+  assert(!onlyRest.symbols.some(s => s.name.includes(".prop.")), "a lone rest element declares no prop");
+});
+
+it("a renamed destructured prop keeps its public name", () => {
+  // `{ title: t }` declares the prop `title`, bound locally to `t`.
+  const parsed = parseSourceFile(".", "src/lib/B.svelte",
+    '<script lang="ts">\n  let { title: t, count: c = 0 } = $props();\n</script>');
+  assert(parsed.symbols.some(s => s.name === "B.prop.title"), "the public name is title");
+  assert(parsed.symbols.some(s => s.name === "B.prop.count"), "count too");
+  assert(!parsed.symbols.some(s => s.name === "B.prop.t"), "the local alias is not a prop");
+});
