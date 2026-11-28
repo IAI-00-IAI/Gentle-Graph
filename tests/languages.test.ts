@@ -281,6 +281,86 @@ it("SvelteKit links component use and script imports through $lib",async t=>{
   assert(isTestFile("component.test.svelte"));
 });
 
+describeSvelte5();
+
+function describeSvelte5() {
+  const runes = `<script lang="ts">\n  let { title, count = $bindable(0) }: { title: string; count?: number } = $props();\n  let doubled = $derived(count * 2);\n  let raw = $state(0);\n  $effect(() => { console.log(doubled); });\n  function increment() { raw += 1; }\n</script>\n<h1>{title}</h1>\n<button on:click={increment} onclick={increment}>{doubled}</button>\n<slot name="footer" />`;
+
+  it("Svelte 5 runes become addressable symbols with real source lines", t => {
+    const parsed = parseSourceFile(".", "src/lib/Counter.svelte", runes);
+    const props = parsed.symbols.find(s => s.name === "Counter.props");
+    assert(props, "expected a props contract symbol");
+    assert.equal(props.kind, "property");
+    assert.equal(props.line, 2);
+    for (const name of ["Counter.state", "Counter.derived", "Counter.effect"])
+      assert(parsed.symbols.some(s => s.name === name), "expected " + name);
+    const state = parsed.symbols.find(s => s.name === "Counter.state")!;
+    assert.equal(state.line, 4);
+    assert.equal(parsed.symbols.find(s => s.name === "increment")?.kind, "function");
+  });
+
+  it("Svelte 5 snippets, slots and events are evidence, not components", t => {
+    const parsed = parseSourceFile(".", "src/lib/Counter.svelte",
+      `<script>\n  import Badge from "$lib/Badge.svelte";\n</script>\n{#snippet row(item)}<li>{item}</li>{/snippet}\n{@render row(1)}\n<Badge />\n<slot name="footer" />\n<div on:click={noop} onclick={noop}></div>`);
+    const component = parsed.symbols.find(s => s.name === "Counter")!;
+    assert(component.calls.includes("Badge"), "component tags stay call evidence");
+    assert(parsed.symbols.some(s => s.name === "row" && s.kind === "function"), "snippet symbol");
+    const snippet = parsed.symbols.find(s => s.name === "row")!;
+    assert.equal(snippet.line, 4);
+    // `{@render row(1)}` invokes the snippet, so the render tag surfaces it.
+    assert(component.calls.includes("row"), "{@render} records the rendered snippet");
+    assert(parsed.symbols.some(s => s.name === "Counter.slot.footer" && s.kind === "property"), "named slot symbol");
+  });
+
+  it("Svelte template negatives never become callees", t => {
+    const parsed = parseSourceFile(".", "src/routes/+page.svelte",
+      `<svelte:head><title>Home</title></svelte:head>\n<div class="wrapper"><span>text</span></div>\n{#if true}<p>block</p>{/if}\n<lowercase />`);
+    const component = parsed.symbols.find(s => s.name === "+page")!;
+    for (const bad of ["svelte:head", "div", "span", "p", "title", "lowercase"])
+      assert(!component.calls.includes(bad), "must not call " + bad);
+    assert.deepEqual(parsed.symbols.filter(s => s.name !== "+page"), []);
+  });
+
+  it("SvelteKit routes normalize groups and params and link their server module", async t => {
+    const opts = project(t, {
+      "src/routes/(app)/shop/[id]/+page.svelte": `<script lang="ts">\n  import { load } from "./+page.server";\n</script>\n<h1>Item</h1>`,
+      "src/routes/(app)/shop/[id]/+page.server.ts": "export function load() { fetchItem(); }",
+      "src/routes/(app)/+layout.svelte": "<nav>Menu</nav>"
+    });
+    const page = parseSourceFile(opts.projectRoot, "src/routes/(app)/shop/[id]/+page.svelte",
+      `<script lang="ts">\n  import { load } from "./+page.server";\n</script>\n<h1>Item</h1>`);
+    assert(page.symbols.some(s => s.name === "+page"), "the route component keeps its address");
+    assert.equal(page.namespace, "routes/shop/:id", "groups drop, params normalize");
+    assert(page.imports.includes("./+page.server"), "the page states its server module dependency");
+    const { resolveImport } = await import("../lib/gentle-graph/languages/registry.ts");
+    assert.equal(resolveImport("src/routes/(app)/shop/[id]/+page.svelte", "./+page.server",
+      new Set(["src/routes/(app)/shop/[id]/+page.server.ts"])), "src/routes/(app)/shop/[id]/+page.server.ts");
+  });
+
+  it("SvelteKit virtual modules and runes modules resolve honestly", async t => {
+    const opts = project(t, {
+      "src/lib/counter.svelte.ts": "export const counter = 0;",
+      "src/routes/+page.svelte": `<script lang="ts">\n  import { counter } from "$lib/counter.svelte";\n  import { page } from "$app/stores";\n</script>`
+    });
+    const { resolveImport, isIndexableFile } = await import("../lib/gentle-graph/languages/registry.ts");
+    const files = new Set(["src/lib/counter.svelte.ts"]);
+    assert.equal(resolveImport("src/routes/+page.svelte", "$lib/counter.svelte", files), "src/lib/counter.svelte.ts");
+    assert.equal(resolveImport("src/routes/+page.svelte", "$app/stores", files), null);
+    // A runes module has no template, so it is addressed by its rune families.
+    const runes = parseSourceFile(opts.projectRoot, "src/lib/counter.svelte.ts", "export function bump() { total = $state(0); }");
+    assert(runes.symbols.some(s => s.name === "counter.state"), "runes module records its reactive families");
+    assert.equal(runes.symbols.find(s => s.name === "bump")?.kind, "function");
+    assert(isIndexableFile("src/lib/counter.svelte.ts"));
+  });
+
+  it("Svelte test-file conventions follow the SvelteKit project layout", () => {
+    for (const file of ["src/lib/a.test.svelte.ts", "src/lib/a.spec.svelte.ts", "src/lib/Card.test.ts"])
+      assert(isTestFile(file), "expected test file " + file);
+    for (const file of ["src/lib/Card.svelte", "src/routes/+page.svelte"])
+      assert(!isTestFile(file), "expected production file " + file);
+  });
+}
+
 for (const fixture of [
   {ext:"cpp",port:"class Port {\npublic:\n virtual int read() = 0;\n};",impl:'#include "port.h"\nnamespace demo {\nclass Db : public Port {\n int run() { return load(); }\n};\n}',consumer:"class Client {\n Port* port;\n};",test:"db_test.cpp"},
   {ext:"kt",port:"interface Port {}",impl:"package sample\nimport demo.Port\nclass Db(val id: Int) : Port {\n fun run() { load() }\n}",consumer:"class Client(val port: Port) {}",test:"DbTest.kt"},

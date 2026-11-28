@@ -1,23 +1,200 @@
 import path from "node:path";
 import { typescript } from "./typescript.ts";
-import { sourceFile } from "./lexer-core.ts";
+import { extractCalls, sourceFile, stripCommentsAndStrings } from "./lexer-core.ts";
+import { routeNamespace } from "./svelte-routes.ts";
+import type { CodeSymbol, SymbolKind } from "../types.ts";
 import type { LanguageAdapter } from "./types.ts";
-export const svelte:LanguageAdapter={
-  id:"svelte",extensions:[".svelte"],isTestFile:f=>/\.(?:spec|test)\.svelte$/.test(f),
-  resolveRelativeImport:typescript.resolveRelativeImport,
-  parse(root,file,content){
-    const {result,add}=sourceFile(file,content,"svelte");
-    const template=content.replace(/<!--[\s\S]*?-->/g,m=>m.replace(/[^\n]/g," ")).replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi,(match,script,offset)=>{
-      const start=offset+match.indexOf(">")+1;
-      const padding="\n".repeat(content.slice(0,start).split("\n").length-1);
-      const parsed=typescript.parse(root,file+".ts",padding+script);
+
+// A runes module (.svelte.ts / .svelte.js) shares the Svelte reactive semantics
+// but has no template. Route files, components and those modules are the three
+// shapes this adapter must keep apart.
+const runesModule = /\.svelte\.[cm]?[jt]s$/i;
+// SvelteKit virtual modules are generated at build time. They never exist in the
+// checkout, so resolving them would fabricate an edge to a file nobody can open.
+const virtualModule = /^\$(?:app|env|service-worker)(?:\/|$)/;
+
+const commentBlock = /<!--[\s\S]*?-->/g;
+const scriptBlock = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+const styleBlock = /<style\b[^>]*>[\s\S]*?<\/style>/gi;
+// Capitalized tags are components; dotted names are namespaced components.
+// Lowercase HTML elements and `<svelte:head>` never match.
+const componentTag = /<([A-Z]\w*(?:\.\w+)*)\b/g;
+const snippetOpen = /\{#snippet\s+([\w$]+)/g;
+const renderTag = /\{@render\s+([\w$]+)/g;
+const namedSlot = /<slot\b[^>]*?\bname\s*=\s*["']([^"']+)["'][^>]*>/g;
+const defaultSlot = /<slot\b(?![^>]*?\bname\s*=)[^>]*>/g;
+const svelte4Event = /\bon:[a-z]+(?:\|[a-z]+)*\s*=\s*\{([^{}]*)\}/gi;
+const svelte5Event = /\bon(?:click|dblclick|input|change|submit|reset|keydown|keyup|keypress|focus|blur|mouseover|mouseenter|mouseleave|mousedown|mouseup|pointerdown|pointerup|touchstart|touchend|scroll|contextmenu)\s*=\s*\{([^{}]*)\}/gi;
+const handlerWord = /[A-Za-z_$]\w*/g;
+const handlerIgnored = new Set(["event", "target", "value", "true", "false", "null", "undefined", "preventDefault", "stopPropagation"]);
+
+// One group per rune family, first occurrence wins for the aggregate symbol.
+const runeFamilies = ["props", "state", "derived", "effect", "inspect", "bindable", "host"] as const;
+const runeCall = new RegExp("\\$(" + runeFamilies.join("|") + ")(?:\\.(\\w+))?\\s*\\(", "g");
+const propsDecl = /(?:let|const|var)\s+\{([^}]*)\}\s*(?::[^=]+)?=\s*\$props\s*\(/;
+const bindingDecl = new RegExp("(?:let|const|var)\\s+(\\w+)\\s*(?::[^=]+)?=\\s*\\$(" + runeFamilies.join("|") + ")", "g");
+
+export function componentName(file: string): string {
+  return path.posix.basename(file).replace(runesModule, "").replace(/\.svelte$/i, "");
+}
+
+function lineAt(text: string, index: number): number {
+  let line = 0;
+  for (let i = 0; i < index && i < text.length; i++) if (text.charCodeAt(i) === 10) line++;
+  return line;
+}
+
+function lastContentLine(content: string): number {
+  const lines = content.split(/\r?\n/);
+  let end = 0;
+  for (let i = 0; i < lines.length; i++) if (lines[i].trim()) end = i;
+  return end;
+}
+
+// Blank a match without moving any later offset.
+const mask = (m: string) => m.replace(/[^\n]/g, " ");
+
+export const svelte: LanguageAdapter = {
+  id: "svelte",
+  extensions: [".svelte"],
+  isTestFile: file => /\.(?:test|spec)\.svelte(?:\.[cm]?[jt]s)?$/i.test(file) || /(?:^|\/)(?:tests|__tests__)\/[^/]+\.svelte$/i.test(file),
+  resolveRelativeImport(file, spec, files) {
+    if (virtualModule.test(spec)) return null;
+    // `$lib` follows the standard SvelteKit layout through the TypeScript
+    // resolver. Custom `svelte.config.js` aliases stay unresolved because this
+    // hook receives no project root; see README limitations.
+    return typescript.resolveRelativeImport?.(file, spec, files) ?? null;
+  },
+  parse(root, file, content) {
+    const { result, add } = sourceFile(file, content, "svelte");
+    const name = componentName(file);
+    const commented = content.replace(commentBlock, mask);
+
+    // A runes module has no template and no `<script>` tag: its whole body is
+    // TypeScript. Handled before the script loop, or a string literal containing
+    // `<script>` in that module would be parsed twice.
+    if (runesModule.test(file)) {
+      const parsed = typescript.parse(root, file + ".ts", content);
       result.imports.push(...parsed.imports);
       result.exports.push(...parsed.exports);
-      for(const symbol of parsed.symbols) result.symbols.push({...symbol,file,id:file+"#"+symbol.name});
-      return match.replace(/[^\n]/g," ");
-    }).replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi,"");
-    const calls=[...new Set([...template.matchAll(/<([A-Z]\w*(?:\.\w+)*)\b/g)].map(m=>m[1]))];
-    add(path.posix.basename(file,".svelte"),"class",0,content.split("\n").length-1,true,calls);
+      for (const symbol of parsed.symbols) result.symbols.push({ ...symbol, file, id: file + "#" + symbol.name });
+      recordRunes(add, name, commented);
+      return result;
+    }
+
+    const withoutStyles = commented.replace(styleBlock, mask);
+    const template = withoutStyles.replace(scriptBlock, mask);
+
+    for (const match of withoutStyles.matchAll(scriptBlock)) {
+      const start = (match.index ?? 0) + match[0].indexOf(">") + 1;
+      const padding = "\n".repeat(lineAt(withoutStyles, start));
+      const parsed = typescript.parse(root, file + ".ts", padding + match[1]);
+      result.imports.push(...parsed.imports);
+      result.exports.push(...parsed.exports);
+      for (const symbol of parsed.symbols) result.symbols.push({ ...symbol, file, id: file + "#" + symbol.name });
+    }
+
+    const calls: string[] = [...new Set([...template.matchAll(componentTag)].map(m => m[1]))];
+    addRenders(template, calls);
+    addEventHandlers(template, calls);
+    addSnippets(template, calls, file, result.symbols);
+    addSlots(template, name, add);
+    // Runes live inside `<script>`, which the template mask blanks.
+    recordRunes(add, name, commented);
+    result.namespace = routeNamespace(file);
+    const end = lastContentLine(content);
+    add(name, "class", 0, end, true, calls);
     return result;
   }
 };
+
+function addRenders(template: string, calls: string[]) {
+  for (const match of template.matchAll(renderTag)) if (!calls.includes(match[1])) calls.push(match[1]);
+}
+
+function addEventHandlers(template: string, calls: string[]) {
+  for (const pattern of [svelte4Event, svelte5Event])
+    for (const match of template.matchAll(pattern))
+      for (const word of match[1].match(handlerWord) ?? [])
+        if (!handlerIgnored.has(word) && !calls.includes(word)) calls.push(word);
+}
+
+function addSnippets(template: string, calls: string[], file: string, symbols: CodeSymbol[]) {
+  for (const match of template.matchAll(snippetOpen)) {
+    const start = match.index ?? 0;
+    const bodyStart = template.indexOf("}", start);
+    const end = matchingSnippetEnd(template, bodyStart + 1);
+    const body = template.slice(bodyStart + 1, end);
+    const snippetCalls = extractCalls(body, match[1]).filter(call => call !== "render");
+    const firstLine = template.indexOf("\n", start);
+    symbols.push({
+      id: file + "#" + match[1], name: match[1], kind: "function", file, exported: false,
+      line: lineAt(template, start) + 1, endLine: lineAt(template, end) + 1,
+      signature: template.slice(start, Math.min(firstLine < 0 ? template.length : firstLine, start + 160)).trim(),
+      calls: snippetCalls
+    });
+    if (!calls.includes(match[1])) calls.push(match[1]);
+  }
+}
+
+// Nested snippets are rare but legal: count opens and closes instead of
+// stopping at the first terminator.
+function matchingSnippetEnd(template: string, from: number): number {
+  let depth = 1;
+  let index = from;
+  const open = /\{#snippet\b/g;
+  const close = /\{\/snippet\}/g;
+  while (depth > 0) {
+    open.lastIndex = index;
+    close.lastIndex = index;
+    const nextOpen = open.exec(template);
+    const nextClose = close.exec(template);
+    if (!nextClose) return template.length;
+    if (nextOpen && nextOpen.index < nextClose.index) { depth++; index = nextOpen.index + nextOpen[0].length; continue; }
+    depth--;
+    index = nextClose.index + nextClose[0].length;
+    if (depth === 0) return nextClose.index;
+  }
+  return template.length;
+}
+
+function addSlots(template: string, component: string, add: (name: string, kind: SymbolKind, line: number, end: number, exported: boolean, calls?: string[]) => unknown) {
+  for (const match of template.matchAll(namedSlot)) {
+    const line = lineAt(template, match.index ?? 0);
+    add(component + ".slot." + match[1], "property", line, line, true, []);
+  }
+  for (const match of template.matchAll(defaultSlot)) {
+    const line = lineAt(template, match.index ?? 0);
+    add(component + ".slot.default", "property", line, line, true, []);
+  }
+}
+
+// Svelte 5 runes carry the reactive contract of a component. They are recorded
+// per family plus one symbol per binding, all with real source lines.
+function recordRunes(add: (name: string, kind: SymbolKind, line: number, end: number, exported: boolean, calls?: string[]) => unknown, component: string, scannable: string) {
+  // Runes inside `// $state(...)` or a string are not runes. Mask both, keeping
+  // every offset so recorded lines still point at the real source.
+  scannable = stripCommentsAndStrings(scannable, "typescript");
+  const firstLine = new Map<string, number>();
+  for (const match of scannable.matchAll(runeCall)) {
+    const family = match[1];
+    if (!firstLine.has(family)) firstLine.set(family, lineAt(scannable, match.index ?? 0));
+  }
+  const props = propsDecl.exec(scannable);
+  if (props) firstLine.set("props", Math.min(firstLine.get("props") ?? Number.MAX_SAFE_INTEGER, lineAt(scannable, props.index)));
+  for (const [family, line] of firstLine) {
+    if (family === "bindable" && !props) continue;
+    add(component + "." + family, family === "props" || family === "bindable" ? "property" : "const", line, line, family === "props" || family === "bindable", []);
+  }
+  if (props) for (const prop of props[1].split(",")) {
+    const propName = prop.trim().split(/[=:]/)[0].trim().replace(/^\.\.\./, "");
+    if (!propName || !/^[\w$]+$/.test(propName)) continue;
+    add(component + ".prop." + propName, "property", lineAt(scannable, props.index), lineAt(scannable, props.index), true, []);
+  }
+  for (const match of scannable.matchAll(bindingDecl)) {
+    const family = match[2];
+    if (family === "bindable") continue;
+    const line = lineAt(scannable, match.index ?? 0);
+    add(component + "." + family + "." + match[1], "const", line, line, false, []);
+  }
+}
