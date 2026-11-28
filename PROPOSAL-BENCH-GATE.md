@@ -83,7 +83,7 @@ git grep -F -e "billing" over 30000 .ts files
 | Operation | Idle machine | Dev machine |
 | --- | --- | --- |
 | `gitWorkspaceInventory` | 71 ms | 170 ms |
-| `gitGrepFilesSync("billing")` | 279 ms | 1392-1745 ms |
+| `gitGrepFilesSync("billing")` | 217-234 ms (3 runs) | 1392-1745 ms |
 
 ## The findings worth a decision
 
@@ -114,7 +114,7 @@ this process.
 
 | | Idle | Dev |
 | --- | --- | --- |
-| `git grep` one literal over 30000 files | 279 ms | 1392-1745 ms |
+| `git grep` one literal over 30000 files | 217-234 ms (3 runs) | 1392-1745 ms |
 | `git ls-files` (paths only) | 71 ms | 38-52 ms |
 
 The two are not interchangeable: `ls-files` lists paths, grep filters by content,
@@ -146,19 +146,22 @@ bundling it with a threshold change would mix two behaviours in one review.
 
 ## Questions
 
-1. **Is there a reference run of this bench from the machine where
-   `coldGuideMs: 150` was set?** Without it, "threshold set wrong" and "different
-   hardware" cannot be distinguished, and this is no longer hypothetical: the same
-   commit measures p95 **1458 ms** on a machine at load 15-20 and p95 **121-125 ms**
-   on an idle one, against a 150 ms limit. The gate passes on the second and fails on
-   the first, for identical code. **This is the only question that closes the case.**
+1. **Was `coldGuideMs: 150` measured on an idle machine, and should
+   `CONTRIBUTING.md` ask for the load average as well as the OS?** This is the only
+   question that closes the case, and the reference now exists: the same commit
+   measures p95 **1458 ms** at load 15-20 and p95 **121-125 ms** on an idle host,
+   five consecutive runs each. The gate passes on the second and fails on the first.
+   So the number is right and the *record* is incomplete — line 24 asks a contributor
+   to record the OS, which does not distinguish a busy machine from a broken one.
 
-2. **Should the per-term `git grep` result outlive a single process?** On an idle
-   machine the cold guide is 120-124 ms against a 150 ms limit: it passes with about
-   20% margin. `git grep` one literal over 30000 files is 279 ms of that path, and
-   the guide already caches within a process (160 → 117 → 11 ms). The question is
-   whether that cache could live in the worktree rather than the process, which would
-   also widen the margin that today a 25 ms regression would consume.
+2. **Should the per-term `git grep` result outlive a single process?** `git grep` one
+   literal over 30000 files measures **217-234 ms** on an idle host (three runs) and
+   1392-1745 ms on a loaded one, against a cold guide of 120-124 ms. It is therefore
+   the largest single cost even when idle, not only under load. The guide already
+   caches within a process (160 → 117 → 11 ms); the question is whether that cache
+   could live in the worktree. **Proposed, not implemented** — it is engine work in
+   your repository, and a performance change should follow your measured problem, not
+   mine.
 
 3. **Should the gate run at 30000 or 5000?** Both are documented
    (`docs/benchmarks.md:8-9`) and `CONTRIBUTING.md:23` requires 30000. If 30000
