@@ -318,7 +318,8 @@ function describeSvelte5() {
     const component = parsed.symbols.find(s => s.name === "+page")!;
     for (const bad of ["svelte:head", "div", "span", "p", "title", "lowercase"])
       assert(!component.calls.includes(bad), "must not call " + bad);
-    assert.deepEqual(parsed.symbols.filter(s => s.name !== "+page"), []);
+    // The file declares its own component and, being a route, the route node.
+    assert.deepEqual(parsed.symbols.filter(s => s.name !== "+page" && s.name !== "routes"), []);
   });
 
   it("SvelteKit routes normalize groups and params and link their server module", async t => {
@@ -358,6 +359,48 @@ function describeSvelte5() {
       assert(isTestFile(file), "expected test file " + file);
     for (const file of ["src/lib/Card.svelte", "src/routes/+page.svelte"])
       assert(!isTestFile(file), "expected production file " + file);
+  });
+
+  it("SvelteKit route files carry a queryable route symbol and namespace", () => {
+    const page = parseSourceFile(".", "src/routes/(app)/shop/[id]/+page.svelte", "<h1>Item</h1>");
+    const route = page.symbols.find(s => s.name === "routes/shop/:id");
+    assert(route, "the route is addressable by its normalized path");
+    assert.equal(route.kind, "class");
+    assert.equal(page.namespace, "routes/shop/:id");
+    assert.equal(route.name, page.namespace, "route symbol and namespace agree");
+
+    const layout = parseSourceFile(".", "src/routes/(app)/+layout.svelte", "<nav>Menu</nav>");
+    assert.equal(layout.namespace, "routes");
+    assert(layout.symbols.some(s => s.name === "routes"), "the root layout is the routes node");
+  });
+
+  it("SvelteKit route server modules report their route namespace", () => {
+    const server = parseSourceFile(".", "src/routes/(app)/shop/[id]/+page.server.ts", "export function load() {}");
+    assert.equal(server.namespace, "routes/shop/:id", "+page.server.ts belongs to the same route");
+    assert(server.symbols.some(s => s.name === "load"), "its load is still addressable");
+
+    const endpoint = parseSourceFile(".", "src/routes/api/items/+server.ts", "export async function GET() {}");
+    assert.equal(endpoint.namespace, "routes/api/items", "+server.ts belongs to its route");
+    assert(endpoint.symbols.some(s => s.name === "GET"));
+
+    const hooks = parseSourceFile(".", "src/hooks.server.ts", "export function handle() {}");
+    assert.equal(hooks.namespace, undefined, "hooks are not a route");
+  });
+
+  it("SvelteKit page and its server module share one route, and impact crosses it", t => {
+    const files = {
+      "src/routes/(app)/shop/[id]/+page.svelte": `<script lang="ts">\n  import { load } from "./+page.server";\n</script>\n<h1>Item</h1>`,
+      "src/routes/(app)/shop/[id]/+page.server.ts": "import { fetchItem } from \"$lib/api\";\nexport function load() { return fetchItem(); }",
+      "src/lib/api.ts": "export function fetchItem() { return 1; }"
+    };
+    const opts = project(t, files);
+    const hits = graphInspect("routes/shop/:id", opts);
+    assert(hits.length >= 2, "the route resolves to every file that implements it");
+    const routeFiles = new Set(hits.map(h => h.symbol.file));
+    assert(routeFiles.has("src/routes/(app)/shop/[id]/+page.svelte"), "the page belongs to the route");
+    assert(routeFiles.has("src/routes/(app)/shop/[id]/+page.server.ts"), "its server module belongs to the route");
+    assert(graphImpact("fetchItem", opts).affectedFiles.includes("src/routes/(app)/shop/[id]/+page.server.ts"),
+      "impact from a lib helper reaches the server module that uses it");
   });
 }
 

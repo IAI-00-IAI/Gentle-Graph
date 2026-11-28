@@ -101,9 +101,13 @@ export const svelte: LanguageAdapter = {
     addSlots(template, name, add);
     // Runes live inside `<script>`, which the template mask blanks.
     recordRunes(add, name, commented);
-    result.namespace = routeNamespace(file);
+    const namespace = routeNamespace(file);
+    result.namespace = namespace;
     const end = lastContentLine(content);
     add(name, "class", 0, end, true, calls);
+    // The route itself becomes addressable, so a page, its layout and its server
+    // module all resolve to one queryable node instead of three unrelated files.
+    if (namespace) add(namespace, "class", 0, end, true, []);
     return result;
   }
 };
