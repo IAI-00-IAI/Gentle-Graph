@@ -120,10 +120,15 @@ export function detectArchitecture(root: string, knownFiles: string[], manifests
   if (profile.frameworks.includes("SwiftUI") && /ViewModel\.swift$/im.test(inventory)) arch.push("SwiftUI MVVM");
   if (packages.has("Android") && /ViewModel\.kt$/im.test(inventory)) arch.push("Android MVVM");
   if (signals.includes("Spring Boot") && !profile.frameworks.includes("Spring Boot")) profile.frameworks.push("Spring Boot");
-  if (/(?:^|\/)routes\/(?:[^\n]*\/)?\+(?:page(?:\.server\.ts|\.svelte)|\.svelte|layout\.svelte|server\.ts|error\.svelte)$/m.test(inventory) || profile.frameworks.includes("SvelteKit")) arch.push("SvelteKit");
+  // Every SvelteKit route convention, including the plain `.ts`/`.js` modules that
+  // carry no Svelte code: `+page.{svelte,ts,js}`, `+layout.*`, `+server.*`, `+error.*`.
+  const svelteRouteConvention = /(?:^|\/)routes\/(?:[^\n]*\/)?\+(?:page|layout|server|error)(?:\.server)?\.[cm]?[jt]s$|(?:^|\/)routes\/(?:[^\n]*\/)?\+(?:page|layout|error)\.svelte$/m.test(inventory);
+  if (svelteRouteConvention || profile.frameworks.includes("SvelteKit")) arch.push("SvelteKit");
   // SvelteKit owns the routes/lib split; a `components` + `hooks`/`stores` layout
-  // inside src/lib is the framework's own shape, not the generic UI label.
-  const svelteKit = profile.frameworks.includes("SvelteKit");
+  // inside src/lib is the framework's own shape, not the generic UI label. Route
+  // conventions are enough evidence: a worktree can have routes before its
+  // package.json is edited, or be a slice of a larger repo.
+  const svelteKit = profile.frameworks.includes("SvelteKit") || svelteRouteConvention;
   if (svelteKit) profile.boundaries.push("src/routes compone la app; src/lib guarda módulos reutilizables y no debe importar desde src/routes");
   if (/\.xaml$/im.test(inventory)) {
     if (has("viewmodel","viewmodels") || signals.includes("MVVM") || /(?:VM|ViewModel)\.cs$/m.test(inventory)) arch.push("WPF MVVM");

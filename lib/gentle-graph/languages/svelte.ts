@@ -135,12 +135,17 @@ export const svelte: LanguageAdapter = {
     // A prop passed inline makes this component a caller of that prop, so a
     // consumer becomes an edge to the exact contract it uses, not just the file.
     const body = result.symbols.find(s => s.name === name && s.kind === "class");
+    // A component may be imported under a local alias: `import Tarjeta from
+    // "./Card.svelte"` renders as <Tarjeta> but declares `Card.prop.title`. Map
+    // the tag back to the filename-derived name so the contract edge resolves.
+    const aliases = componentAliases(commented, template);
+    const declared = (tag: string) => aliases.get(tag) ?? tag;
     if (body) for (const [target, props] of inlineProps(template))
-      for (const prop of props) body.calls.push(target + ".prop." + prop);
+      for (const prop of props) body.calls.push(declared(target) + ".prop." + prop);
     // Listening to a dispatched event is the other half of the contract: the
     // consumer becomes a caller of `Component.event.name`.
     if (body) for (const [target, events] of inlineEvents(template))
-      for (const event of events) body.calls.push(target + ".event." + event);
+      for (const event of events) body.calls.push(declared(target) + ".event." + event);
     // The route itself becomes addressable, so a page, its layout and its server
     // module all resolve to one queryable node instead of three unrelated files.
     if (namespace) add(namespace, "class", 0, end, true, []);
@@ -280,9 +285,28 @@ function recordPropUses(template: string, propsByComponent: Map<string, Set<stri
     // A bare attribute passes `true`.
     for (const attribute of attributes.matchAll(booleanProp))
       if (!directive.test(attribute[1])) props.add(attribute[1]);
-    if (props.size) propsByComponent.set(component, props);
+    if (!props.size) continue;
+    // The same component rendered twice keeps both sets: merging, not replacing.
+    const known = propsByComponent.get(component);
+    if (known) for (const prop of props) known.add(prop);
+    else propsByComponent.set(component, props);
   }
   return propsByComponent;
+}
+
+// `import Local from "./Card.svelte"` binds `Local` to the component whose
+// declared symbols live under `Card`. Only Svelte component imports are mapped:
+// a `.ts` import is a different kind of edge.
+function componentAliases(script: string, template: string): Map<string, string> {
+  const aliases = new Map<string, string>();
+  const used = new Set([...template.matchAll(componentTag)].map(m => m[1].split(".")[0]));
+  for (const match of script.matchAll(/import\s+([A-Z]\w*)\s*(?:,\s*\{[^}]*\})?\s+from\s+["']([^"']+\.svelte)["']/g)) {
+    const [, local, specifier] = match;
+    if (!used.has(local)) continue;
+    const declared = path.posix.basename(specifier).replace(/\.svelte$/i, "");
+    if (declared && declared !== local) aliases.set(local, declared);
+  }
+  return aliases;
 }
 
 function inlineProps(template: string): Map<string, Set<string>> {
@@ -295,7 +319,10 @@ function inlineEvents(template: string): Map<string, Set<string>> {
   for (const match of template.matchAll(componentTagWithAttrs)) {
     const events = new Set<string>();
     for (const attribute of match[2].matchAll(componentEventAttribute)) events.add(attribute[1]);
-    if (events.size) found.set(match[1], events);
+    if (!events.size) continue;
+    const known = found.get(match[1]);
+    if (known) for (const event of events) known.add(event);
+    else found.set(match[1], events);
   }
   return found;
 }

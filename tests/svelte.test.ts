@@ -224,3 +224,27 @@ it("an explicit prop and a shorthand prop of the same name are one edge", () => 
   const body = parsed.symbols.find(s => s.name === "+page")!;
   assert.equal(body.calls.filter(c => c === "Card.prop.session").length, 1, "deduplicated");
 });
+
+it("an aliased component import still connects to the declared contract", t => {
+  // `import Tarjeta from "$lib/Card.svelte"` renders as <Tarjeta>, but the
+  // component declares its symbols under the filename: Card.prop.title.
+  const opts = project(t, {
+    "src/lib/Card.svelte": `<script lang="ts">\n  let { title } = $props();\n</script>\n<article>{title}</article>`,
+    "src/routes/+page.svelte": `<script lang="ts">\n  import Tarjeta from "$lib/Card.svelte";\n</script>\n<Tarjeta title="x" />`
+  });
+  const [prop] = graphInspect("Card.prop.title", opts);
+  assert(prop, "the declared prop is addressable under the filename");
+  assert(prop.callers.some(c => c.name === "+page"),
+    "the page that renders it under an alias is still a caller of the prop");
+});
+
+it("a file rendering one component twice keeps every prop it passes", t => {
+  const opts = project(t, {
+    "src/lib/Card.svelte": `<script lang="ts">\n  let { title, count } = $props();\n</script>\n<article>{title}{count}</article>`,
+    "src/routes/+page.svelte": `<script lang="ts">\n  import Card from "$lib/Card.svelte";\n</script>\n<Card title="a" />\n<Card count={2} />`
+  });
+  for (const name of ["title", "count"]) {
+    const [prop] = graphInspect("Card.prop." + name, opts);
+    assert(prop?.callers.some(c => c.name === "+page"), "missing caller for prop " + name);
+  }
+});
