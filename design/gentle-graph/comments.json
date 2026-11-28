@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "wgw62yba",
+      "file": "01-editorial-technical.html",
+      "selector": "body > header",
+      "excerpt": "GentleGraph MEASURED DIAGNOSIS · PERFORMANCE Cold impact queries time out before they start working A cold impact query answers unknown on projects of fifty files. The budget was never the problem. The budget was measuring the wrong thing. Commit 0c286bf Measured 2026-11-28 Repository Gentle-Graph A",
+      "comment": "El autor no es ORQ, eres tu\" (pon tu nombre y rango), miembro del equipo de _00_ colaborando con Gentle-Graph\"",
+      "createdAt": "2026-11-28T01:13:29.685Z",
+      "status": "resolved",
+      "sentAt": "2026-11-28T01:13:30.237Z",
+      "resolvedAt": "2026-11-28T01:15:16.871Z",
+      "resolution": "Authorship corrected from ORQ to CODY, Senior Architect (_00 team) in meta, masthead and footer of both language boards, plus OKF generated.by/author."
+    }
+  ]
+}

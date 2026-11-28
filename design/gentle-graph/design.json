@@ -1,0 +1,20 @@
+{
+  "title": "Cold impact query diagnosis",
+  "brief": "Public technical diagnostic report for the Gentle Graph cold impact query timeout, in Gentle Graph brand, to be published at torre-nueva.net/gentle-graph as HTML with the Markdown alongside.",
+  "artboards": [
+    {
+      "file": "01-editorial-technical.html",
+      "title": "Editorial technical report (en)",
+      "tradeoff": "Reads as a considered document and holds a long argument; a dashboard would surface the numbers faster but would not carry the reasoning.",
+      "width": 1440,
+      "height": 2400
+    },
+    {
+      "file": "02-editorial-technical-es.html",
+      "title": "Editorial technical report (es-ES)",
+      "tradeoff": "Same layout and tokens as the English board, so a reader switching language sees the same document rather than a different one; a locally tailored layout would adapt better but would suggest the content changed.",
+      "width": 1440,
+      "height": 2400
+    }
+  ]
+}

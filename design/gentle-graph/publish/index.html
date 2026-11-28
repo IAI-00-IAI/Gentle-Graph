@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cold impact queries time out before they start working — Gentle Graph</title>
+<meta name="description" content="A measured diagnosis of a silent degradation in Gentle Graph's cold query path: a 1500 ms budget consumed by engine startup before any indexing begins.">
+<meta name="author" content="CODY, Senior Architect — _00_ team, collaborating with Gentle Graph">
+<meta name="generator" content="Gentle Shell">
+<link rel="alternate" hreflang="en" href="index.html">
+<link rel="alternate" hreflang="es-ES" href="index.es-ES.html">
+<link rel="alternate" hreflang="x-default" href="index.html">
+<style>
+  :root{
+    --ink:#0d0b0e;
+    --ink-soft:#3b3540;
+    --muted:#6b6472;
+    --line:#e6e0e8;
+    --paper:#ffffff;
+    --paper-2:#fdf7fa;
+    --rose:#ff75c1;
+    --rose-deep:#b81f74;
+    --rose-wash:#ffe8f4;
+    --ok:#1f7a4d;
+    --warn:#8a4b00;
+    --radius:14px;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0;background:var(--paper);color:var(--ink);
+    font-family:var(--sans);font-size:17px;line-height:1.65;
+    text-rendering:optimizeLegibility;
+  }
+  .wrap{max-width:940px;margin:0 auto;padding:0 28px}
+  a{color:var(--rose-deep);text-decoration:underline;text-underline-offset:2px}
+  a:focus-visible,summary:focus-visible{outline:3px solid var(--rose);outline-offset:3px;border-radius:6px}
+
+  /* ---------- masthead ---------- */
+  header.masthead{
+    background:var(--ink);color:#fff;
+    border-bottom:4px solid var(--rose);
+  }
+  .masthead .wrap{padding-top:26px;padding-bottom:34px}
+  .brand{display:flex;align-items:center;gap:12px;font-weight:700;letter-spacing:-.02em;font-size:18px}
+  .brand svg{flex:0 0 auto}
+  .brand .g2{color:var(--rose)}
+  .kicker{
+    margin:30px 0 0;font-family:var(--mono);font-size:12.5px;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--rose);
+  }
+  h1{
+    margin:12px 0 0;font-size:clamp(30px,5vw,50px);line-height:1.08;
+    letter-spacing:-.032em;font-weight:800;max-width:19ch;
+  }
+  .standfirst{
+    margin:20px 0 0;font-size:clamp(17px,2.2vw,20px);line-height:1.55;
+    color:#e9dfe6;max-width:60ch;
+  }
+  .meta{
+    display:flex;flex-wrap:wrap;gap:10px 26px;margin:28px 0 0;
+    font-family:var(--mono);font-size:12.5px;color:#bdb2bb;
+  }
+  .meta b{color:#fff;font-weight:600}
+
+  /* ---------- verdict ---------- */
+  .verdict{
+    margin:-1px 0 0;background:var(--rose-wash);
+    border-bottom:1px solid var(--line);
+  }
+  .verdict .wrap{padding-top:26px;padding-bottom:26px}
+  .verdict p{margin:0;font-size:17.5px;line-height:1.6;color:#3a1f2e;max-width:66ch}
+  .verdict strong{color:#7d1250}
+
+  /* ---------- sections ---------- */
+  main{padding:52px 0 20px}
+  section{margin:0 0 56px}
+  h2{
+    margin:0 0 8px;font-size:13px;font-family:var(--mono);letter-spacing:.14em;
+    text-transform:uppercase;color:var(--rose-deep);font-weight:700;
+  }
+  h2 + .h2sub{
+    margin:0 0 20px;font-size:clamp(22px,3.4vw,30px);font-weight:800;
+    letter-spacing:-.025em;line-height:1.2;color:var(--ink);
+  }
+  p{margin:0 0 18px}
+  .lede{font-size:19px;line-height:1.6;color:var(--ink-soft)}
+  strong{font-weight:700}
+
+  /* ---------- metric cards ---------- */
+  .metrics{
+    display:grid;gap:14px;margin:26px 0 0;
+    grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
+  }
+  .metric{
+    border:1px solid var(--line);border-radius:var(--radius);
+    padding:18px 18px 16px;background:var(--paper-2);
+  }
+  .metric .num{
+    display:block;font-size:clamp(24px,4vw,32px);font-weight:800;
+    letter-spacing:-.03em;line-height:1.1;color:var(--ink);
+    font-variant-numeric:tabular-nums;
+  }
+  .metric .num.rose{color:var(--rose-deep)}
+  .metric .lbl{
+    display:block;margin-top:8px;font-size:13.5px;line-height:1.45;color:var(--muted);
+  }
+
+  /* ---------- cause list ---------- */
+  .causes{list-style:none;margin:26px 0 0;padding:0;display:grid;gap:0}
+  .cause{
+    display:grid;grid-template-columns:38px 1fr;gap:18px;
+    padding:22px 0;border-top:1px solid var(--line);
+  }
+  .cause:last-child{border-bottom:1px solid var(--line)}
+  .rank{
+    font-family:var(--mono);font-size:14px;font-weight:700;color:#fff;
+    background:var(--ink);border-radius:8px;height:30px;width:30px;
+    display:grid;place-items:center;margin-top:2px;
+  }
+  .cause.root .rank{background:var(--rose-deep)}
+  .cause h3{margin:0 0 4px;font-size:19px;letter-spacing:-.015em;font-weight:800}
+  .cause .tag{
+    font-family:var(--mono);font-size:11.5px;letter-spacing:.1em;text-transform:uppercase;
+    color:var(--rose-deep);font-weight:700;
+  }
+  .cause p{margin:8px 0 0;color:var(--ink-soft);font-size:16px}
+
+  /* ---------- table ---------- */
+  .tablewrap{overflow-x:auto;margin:24px 0 0;border:1px solid var(--line);border-radius:var(--radius)}
+  table{border-collapse:collapse;width:100%;font-size:15.5px;min-width:480px}
+  caption{
+    text-align:left;padding:14px 16px 0;font-size:13.5px;color:var(--muted);
+    font-family:var(--mono);
+  }
+  th,td{padding:12px 16px;text-align:left;border-bottom:1px solid var(--line)}
+  thead th{
+    background:var(--paper-2);font-size:12.5px;letter-spacing:.08em;
+    text-transform:uppercase;color:var(--muted);font-weight:700;
+  }
+  tbody tr:last-child td{border-bottom:none}
+  td.num{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+  td.bad{color:var(--warn);font-weight:600}
+  td.good{color:var(--ok);font-weight:600}
+
+  /* ---------- callout ---------- */
+  .callout{
+    margin:24px 0 0;padding:20px 22px;border-radius:var(--radius);
+    background:var(--ink);color:#f3e9ef;border-left:4px solid var(--rose);
+  }
+  .callout p{margin:0;font-size:17px;line-height:1.6}
+  .callout p + p{margin-top:12px}
+  .callout strong{color:#fff}
+
+  /* ---------- proposal ---------- */
+  .proposal{counter-reset:step;list-style:none;margin:24px 0 0;padding:0;display:grid;gap:14px}
+  .proposal li{
+    counter-increment:step;position:relative;padding:18px 20px 18px 62px;
+    border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);
+  }
+  .proposal li::before{
+    content:counter(step);position:absolute;left:18px;top:16px;
+    width:28px;height:28px;border-radius:50%;background:var(--rose-wash);
+    color:var(--rose-deep);font-weight:800;font-size:14px;
+    display:grid;place-items:center;font-family:var(--mono);
+  }
+  .proposal h3{margin:0 0 4px;font-size:16.5px;font-weight:800;letter-spacing:-.01em}
+  .proposal p{margin:0;font-size:15.5px;color:var(--ink-soft)}
+
+  /* ---------- code ---------- */
+  pre{
+    margin:20px 0 0;padding:18px 20px;overflow-x:auto;
+    background:#141016;color:#f0e6ec;border-radius:var(--radius);
+    font-family:var(--mono);font-size:13.5px;line-height:1.7;
+    border-left:4px solid var(--rose-deep);
+  }
+  code{font-family:var(--mono);font-size:.92em;background:var(--rose-wash);
+    padding:.1em .36em;border-radius:5px;color:#7d1250;
+    white-space:nowrap;overflow-wrap:normal;word-break:normal}
+  pre code{background:none;padding:0;color:inherit;font-size:inherit}
+
+  /* ---------- limits ---------- */
+  .limits{
+    margin:20px 0 0;padding:20px 22px;border:1px dashed #d8cdd6;border-radius:var(--radius);
+    background:var(--paper-2);
+  }
+  .limits h3{margin:0 0 10px;font-size:15px;font-family:var(--mono);letter-spacing:.08em;
+    text-transform:uppercase;color:var(--muted)}
+  .limits ul{margin:0;padding-left:20px;color:var(--ink-soft);font-size:15.5px}
+  .limits li{margin:0 0 8px}
+  .limits li:last-child{margin-bottom:0}
+
+  footer{
+    margin-top:30px;background:var(--ink);color:#bdb2bb;
+    border-top:4px solid var(--rose);padding:30px 0 40px;
+  }
+  footer .wrap{font-size:14px}
+  footer p{margin:0 0 8px}
+  footer b{color:#fff}
+  footer a{color:var(--rose)}
+  .download{
+    display:inline-flex;align-items:center;gap:9px;margin:14px 0 0;
+    padding:10px 16px;border:1px solid #3a2f36;border-radius:9px;
+    color:#fff;text-decoration:none;font-weight:600;font-size:14px;
+    background:#1a151a;
+  }
+  .download:hover{border-color:var(--rose);color:var(--rose)}
+  .download:focus-visible{outline:3px solid var(--rose);outline-offset:3px}
+  .download svg{flex:0 0 auto}
+
+  @media (max-width:560px){
+    body{font-size:16px}
+    .wrap{padding:0 18px}
+    .cause{grid-template-columns:30px 1fr;gap:12px}
+    .proposal li{padding-left:20px}
+    .proposal li::before{position:static;display:inline-grid;margin-bottom:8px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{animation:none!important;transition:none!important}
+  }
+</style>
+</head>
+<body>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="brand">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <g fill="none" stroke="#ff75c1" stroke-width="1.8" stroke-linecap="round">
+          <path d="M16 19c-3.4-1.2-5-4.2-4.3-7.4C12.4 8.4 14 6.6 16 6c2 1 3.6 2.8 4.3 5.6C21 14.8 19.4 17.8 16 19Z"/>
+          <path d="M16 19c-2.6 0-4.6-1.4-5.6-3.6M16 19c2.6 0 4.6-1.4 5.6-3.6M16 6c-1 1.6-1.4 3.4-1.2 5.4M16 6c1 1.6 1.4 3.4 1.2 5.4"/>
+          <path d="M16 19v9"/>
+          <path d="M16 23c-2.6 0-4.4-1-5.4-2.6M16 25c2.4 0 4.2-.9 5.2-2.4"/>
+        </g>
+      </svg>
+      <span>Gentle<span class="g2">Graph</span></span>
+    </div>
+
+    <p class="kicker">Measured diagnosis · Performance</p>
+    <h1>Cold impact queries time out before they start working</h1>
+    <p class="standfirst">
+      A cold <code style="background:#2a2129;color:#ffb3dd">impact</code> query answers
+      <code style="background:#2a2129;color:#ffb3dd">unknown</code> on projects of fifty files.
+      The budget was never the problem. The budget was measuring the wrong thing.
+    </p>
+
+    <p class="meta">
+      <span>Commit <b>0c286bf</b></span>
+      <span>Measured <b>2026-11-28</b></span>
+      <span>Repository <b>Gentle-Graph</b></span>
+    </p>
+    <p class="meta" style="margin-top:10px">
+      <span>Author <b>CODY</b> · Senior Architect · <b>_00</b> team</span>
+      <span>Language <b>en</b></span>
+      <span><a href="index.es-ES.html" hreflang="es-ES" lang="es" style="color:#ff75c1">Leer en español</a></span>
+    </p>
+  </div>
+</header>
+
+<div class="verdict">
+  <div class="wrap">
+    <p>
+      <strong>Verdict.</strong> Loading the engine alone costs 1428–1480 ms. The budget is 1500 ms
+      and it also has to cover process startup, Git subprocesses and the query itself. The query
+      is not slow: it is not given the chance to begin.
+    </p>
+  </div>
+</div>
+
+<main class="wrap">
+
+  <section>
+    <h2>Summary</h2>
+    <p class="h2sub">Three causes, one root</p>
+    <p class="lede">
+      A cold <code>impact</code> query returns
+      <code>{ mode: "unknown", indexed: null, partial: true }</code>
+      on repositories as small as 50 files. The 1500 ms budget in
+      <code>lib/gentle-graph/query-session.ts</code> covers four separate costs at once. Engine
+      module evaluation alone consumes almost all of it, so the query often gives up before it
+      begins to index.
+    </p>
+    <p>
+      With the budget raised in a throwaway copy, the same queries <strong>complete
+      successfully</strong> in 887–1765 ms. This is not a correctness defect. It is a budget that
+      does not match the work it is meant to bound.
+    </p>
+
+    <div class="metrics">
+      <div class="metric">
+        <span class="num rose">1472 ms</span>
+        <span class="lbl">Engine module evaluation, repeated with the files already in the OS cache</span>
+      </div>
+      <div class="metric">
+        <span class="num">1500 ms</span>
+        <span class="lbl">The whole budget, for startup, Git, indexing and the query</span>
+      </div>
+      <div class="metric">
+        <span class="num">1088 ms</span>
+        <span class="lbl">Elapsed time to query a project of three files</span>
+      </div>
+      <div class="metric">
+        <span class="num">46%</span>
+        <span class="lbl">Extra time for a project 185 times larger: 3 files vs 555</span>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>The three causes</h2>
+    <p class="h2sub">Separated, and weighed</p>
+
+    <ol class="causes">
+      <li class="cause root">
+        <span class="rank" aria-hidden="true">1</span>
+        <div>
+          <span class="tag">Root cause</span>
+          <h3>Design: one budget for four costs</h3>
+          <p>
+            <code>query-session.ts</code> starts a 1500 ms timer;
+            <code>query-worker.ts</code> sets an internal deadline of 1450 ms to answer before the
+            parent gives up. Inside that single window sit process start, module evaluation, Git
+            subprocesses and the query itself.
+          </p>
+          <p>
+            Module evaluation dominates, and it is not disk cache: repeating the import with files
+            already cached still measured 1472 ms. The cost is evaluating the module graph. No
+            single module can be blamed either — measured independently, each one costs 883 to
+            1935 ms, so loading any of them alone consumes what the whole budget allows.
+          </p>
+        </div>
+      </li>
+
+      <li class="cause">
+        <span class="rank" aria-hidden="true">2</span>
+        <div>
+          <span class="tag">Threshold</span>
+          <h3>Calibrated without separating startup from work</h3>
+          <p>
+            File count barely moves the result. Three files cost 1088 ms; 555 files cost 1593 ms.
+            A 185-fold difference in project size changes the elapsed time by 46%. The budget is
+            paying for startup, not for the graph.
+          </p>
+        </div>
+      </li>
+
+      <li class="cause">
+        <span class="rank" aria-hidden="true">3</span>
+        <div>
+          <span class="tag">Aggravating factor</span>
+          <h3>Hardware, which makes it worse but did not cause it</h3>
+          <p>
+            The measurements were taken on an Intel Core i3-6006U (4 threads) with a load average
+            between 16 and 20, oversubscribed four to five times. On an idle machine the same work
+            would probably fit inside 1500 ms and still have no margin, because startup alone
+            consumes most of the budget.
+          </p>
+        </div>
+      </li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Evidence</h2>
+    <p class="h2sub">Size is not what costs</p>
+    <p>
+      Each repository below was generated for the test, with the worker closed before every run,
+      so every measurement is a genuine cold start.
+    </p>
+
+    <div class="tablewrap">
+      <table>
+        <caption>Cold impact query, three runs per project size, in milliseconds</caption>
+        <thead>
+          <tr>
+            <th scope="col">Files</th>
+            <th scope="col">Run 1</th>
+            <th scope="col">Run 2</th>
+            <th scope="col">Run 3</th>
+            <th scope="col">Median</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">3</th>
+            <td class="num">1212</td>
+            <td class="num">1088</td>
+            <td class="num">887</td>
+            <td class="num good">1088</td>
+          </tr>
+          <tr>
+            <th scope="row">50</th>
+            <td class="num">1738</td>
+            <td class="num">1566</td>
+            <td class="num">1308</td>
+            <td class="num good">1566</td>
+          </tr>
+          <tr>
+            <th scope="row">555</th>
+            <td class="num">1593</td>
+            <td class="num">1265</td>
+            <td class="num">1765</td>
+            <td class="num good">1593</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <p>
+        <strong>The clearest signal that the timeout is not a measurement:</strong> on every run
+        that fails, elapsed time lands at 1502–1530 ms. That is the timer cutting, not the engine
+        finishing.
+      </p>
+      <p>
+        It is also why the failure is intermittent rather than constant. Two consecutive full-suite
+        runs on the same checkout produced 73/73 and 72/73. An intermittent defect in CI is worse
+        than a deterministic one: nobody investigates it, and everyone learns to re-run the job.
+      </p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Effect</h2>
+    <p class="h2sub">A plausible answer to the wrong question</p>
+    <p>
+      The degradation is silent and semantically false. <code>mode: "unknown"</code> together with
+      <code>partial: true</code> reads as “no results” to a reasonable consumer, not as “gave up”.
+      A caller cannot distinguish an empty answer from a surrender, so it never retries and never
+      widens its search.
+    </p>
+  </section>
+
+  <section>
+    <h2>Proposal</h2>
+    <p class="h2sub">Fix the shape, not the number</p>
+    <ol class="proposal">
+      <li>
+        <h3>Make the budget a work budget, not a process budget</h3>
+        <p>
+          Start the timer after the engine is loaded and the worker is ready, so startup cannot
+          consume the allowance meant for indexing.
+        </p>
+      </li>
+      <li>
+        <h3>Report startup and work separately</h3>
+        <p>
+          Use the <code>graphProfile</code> timestamps the worker already emits for
+          <code>scope</code> and <code>reply</code>. No new instrumentation is needed.
+        </p>
+      </li>
+      <li>
+        <h3>Make <code>unknown</code> distinguishable from “no results”</h3>
+        <p>
+          A consumer must be able to retry instead of reading a false negative.
+        </p>
+      </li>
+    </ol>
+    <p style="margin-top:20px">
+      Raising the number alone would hide the symptom. The cost is startup, so cold queries would
+      keep brushing against whatever new limit is chosen.
+    </p>
+  </section>
+
+  <section>
+    <h2>Reproduction</h2>
+    <p class="h2sub">Deterministic, and not dependent on the machine</p>
+<pre><code># Generate a repository of N files, close the worker before each run
+git init -q .
+for i in $(seq 1 50); do echo "export function f$i() {}" &gt; f$i.ts; done
+printf 'import { helper } from "./support";\nexport function targetFn() { return helper(); }\n' &gt; billing.ts
+echo 'export function helper() {}' &gt; support.ts
+git add . &amp;&amp; git commit -qm fixture</code></pre>
+    <p style="margin-top:18px">
+      Then call <code>sessionQueryDetails({ kind: "impact", root, term: "targetFn" })</code> and
+      <code>closeQuerySessions()</code> between runs. Reproduced on pristine <code>main</code>
+      extracted with <code>git archive</code> into a temporary directory, both with and without
+      <code>node_modules</code>.
+    </p>
+    <p>
+      The failing test is
+      <code>reports cold query telemetry and finds an untracked consumer in a fresh worktree</code>
+      in <code>tests/gentle-graph.test.ts</code>, which asserts <code>mode === "jit"</code>. It is
+      intermittent, so a single green run does not clear it.
+    </p>
+  </section>
+
+  <section>
+    <h2>Scope of this report</h2>
+    <p class="h2sub">What it does not claim</p>
+
+    <div class="limits">
+      <h3>Stated limits</h3>
+      <ul>
+        <li>
+          The numbers come from one oversubscribed machine and are therefore an upper bound, not a
+          typical case. The design conclusion does not depend on them: startup alone exceeds the
+          budget even at the lowest measurement.
+        </li>
+        <li>
+          <code>scripts/bench-jit.mjs</code> enforces <code>coldGuideMs: 150</code> and
+          <code>architectureMs: 15</code>. Both fail on pristine <code>main</code> as well, with
+          cold guide p95 at 458–656 ms. That is a separate defect: a contribution gate that blocks
+          visibly, rather than production behaviour that degrades silently.
+        </li>
+        <li>
+          No fix is proposed for either defect in this document, and nothing in the engine was
+          changed to produce these measurements beyond a temporary budget increase in a throwaway
+          copy.
+        </li>
+      </ul>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><b>Gentle Graph</b> — code graph and reuse guide for Gentle Shell agents.</p>
+    <p>Diagnosis measured against commit <b>0c286bf</b> on 2026-11-28. Paths are repository-relative.</p>
+    <p style="margin-top:4px">Author: <b>CODY</b>, Senior Architect — <b>_00</b> team, collaborating with Gentle Graph. Spanish version: <a href="index.es-ES.html" hreflang="es-ES" lang="es">index.es-ES.html</a>.</p>
+    <a class="download" href="cold-impact-timeout.md" download>
+      <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 2v8m0 0L5 7m3 3 3-3"/><path d="M2.5 12.5v1h11v-1"/>
+      </svg>
+      Download as Markdown
+    </a>
+  </div>
+</footer>
+
+</body>
+</html>

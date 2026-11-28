@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="es-ES">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Las consultas impact en frío agotan el tiempo antes de empezar a trabajar — Gentle Graph</title>
+<meta name="description" content="Diagnóstico medido de una degradación silenciosa en la ruta de consulta en frío de Gentle Graph: un presupuesto de 1500 ms lo consume el arranque del motor antes de empezar a indexar.">
+<meta name="author" content="CODY, arquitecto senior — equipo _00_, colaborando con Gentle Graph">
+<meta name="generator" content="Gentle Shell">
+<link rel="alternate" hreflang="en" href="index.html">
+<link rel="alternate" hreflang="es-ES" href="index.es-ES.html">
+<link rel="alternate" hreflang="x-default" href="index.html">
+<style>
+  :root{
+    --ink:#0d0b0e;
+    --ink-soft:#3b3540;
+    --muted:#6b6472;
+    --line:#e6e0e8;
+    --paper:#ffffff;
+    --paper-2:#fdf7fa;
+    --rose:#ff75c1;
+    --rose-deep:#b81f74;
+    --rose-wash:#ffe8f4;
+    --ok:#1f7a4d;
+    --warn:#8a4b00;
+    --radius:14px;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0;background:var(--paper);color:var(--ink);
+    font-family:var(--sans);font-size:17px;line-height:1.65;
+    text-rendering:optimizeLegibility;
+  }
+  .wrap{max-width:940px;margin:0 auto;padding:0 28px}
+  a{color:var(--rose-deep);text-decoration:underline;text-underline-offset:2px}
+  a:focus-visible,summary:focus-visible{outline:3px solid var(--rose);outline-offset:3px;border-radius:6px}
+
+  /* ---------- masthead ---------- */
+  header.masthead{
+    background:var(--ink);color:#fff;
+    border-bottom:4px solid var(--rose);
+  }
+  .masthead .wrap{padding-top:26px;padding-bottom:34px}
+  .brand{display:flex;align-items:center;gap:12px;font-weight:700;letter-spacing:-.02em;font-size:18px}
+  .brand svg{flex:0 0 auto}
+  .brand .g2{color:var(--rose)}
+  .kicker{
+    margin:30px 0 0;font-family:var(--mono);font-size:12.5px;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--rose);
+  }
+  h1{
+    margin:12px 0 0;font-size:clamp(30px,5vw,50px);line-height:1.08;
+    letter-spacing:-.032em;font-weight:800;max-width:19ch;
+  }
+  .standfirst{
+    margin:20px 0 0;font-size:clamp(17px,2.2vw,20px);line-height:1.55;
+    color:#e9dfe6;max-width:60ch;
+  }
+  .meta{
+    display:flex;flex-wrap:wrap;gap:10px 26px;margin:28px 0 0;
+    font-family:var(--mono);font-size:12.5px;color:#bdb2bb;
+  }
+  .meta b{color:#fff;font-weight:600}
+
+  /* ---------- verdict ---------- */
+  .verdict{
+    margin:-1px 0 0;background:var(--rose-wash);
+    border-bottom:1px solid var(--line);
+  }
+  .verdict .wrap{padding-top:26px;padding-bottom:26px}
+  .verdict p{margin:0;font-size:17.5px;line-height:1.6;color:#3a1f2e;max-width:66ch}
+  .verdict strong{color:#7d1250}
+
+  /* ---------- sections ---------- */
+  main{padding:52px 0 20px}
+  section{margin:0 0 56px}
+  h2{
+    margin:0 0 8px;font-size:13px;font-family:var(--mono);letter-spacing:.14em;
+    text-transform:uppercase;color:var(--rose-deep);font-weight:700;
+  }
+  h2 + .h2sub{
+    margin:0 0 20px;font-size:clamp(22px,3.4vw,30px);font-weight:800;
+    letter-spacing:-.025em;line-height:1.2;color:var(--ink);
+  }
+  p{margin:0 0 18px}
+  .lede{font-size:19px;line-height:1.6;color:var(--ink-soft)}
+  strong{font-weight:700}
+
+  /* ---------- metric cards ---------- */
+  .metrics{
+    display:grid;gap:14px;margin:26px 0 0;
+    grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
+  }
+  .metric{
+    border:1px solid var(--line);border-radius:var(--radius);
+    padding:18px 18px 16px;background:var(--paper-2);
+  }
+  .metric .num{
+    display:block;font-size:clamp(24px,4vw,32px);font-weight:800;
+    letter-spacing:-.03em;line-height:1.1;color:var(--ink);
+    font-variant-numeric:tabular-nums;
+  }
+  .metric .num.rose{color:var(--rose-deep)}
+  .metric .lbl{
+    display:block;margin-top:8px;font-size:13.5px;line-height:1.45;color:var(--muted);
+  }
+
+  /* ---------- cause list ---------- */
+  .causes{list-style:none;margin:26px 0 0;padding:0;display:grid;gap:0}
+  .cause{
+    display:grid;grid-template-columns:38px 1fr;gap:18px;
+    padding:22px 0;border-top:1px solid var(--line);
+  }
+  .cause:last-child{border-bottom:1px solid var(--line)}
+  .rank{
+    font-family:var(--mono);font-size:14px;font-weight:700;color:#fff;
+    background:var(--ink);border-radius:8px;height:30px;width:30px;
+    display:grid;place-items:center;margin-top:2px;
+  }
+  .cause.root .rank{background:var(--rose-deep)}
+  .cause h3{margin:0 0 4px;font-size:19px;letter-spacing:-.015em;font-weight:800}
+  .cause .tag{
+    font-family:var(--mono);font-size:11.5px;letter-spacing:.1em;text-transform:uppercase;
+    color:var(--rose-deep);font-weight:700;
+  }
+  .cause p{margin:8px 0 0;color:var(--ink-soft);font-size:16px}
+
+  /* ---------- table ---------- */
+  .tablewrap{overflow-x:auto;margin:24px 0 0;border:1px solid var(--line);border-radius:var(--radius)}
+  table{border-collapse:collapse;width:100%;font-size:15.5px;min-width:480px}
+  caption{
+    text-align:left;padding:14px 16px 0;font-size:13.5px;color:var(--muted);
+    font-family:var(--mono);
+  }
+  th,td{padding:12px 16px;text-align:left;border-bottom:1px solid var(--line)}
+  thead th{
+    background:var(--paper-2);font-size:12.5px;letter-spacing:.08em;
+    text-transform:uppercase;color:var(--muted);font-weight:700;
+  }
+  tbody tr:last-child td{border-bottom:none}
+  td.num{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+  td.bad{color:var(--warn);font-weight:600}
+  td.good{color:var(--ok);font-weight:600}
+
+  /* ---------- callout ---------- */
+  .callout{
+    margin:24px 0 0;padding:20px 22px;border-radius:var(--radius);
+    background:var(--ink);color:#f3e9ef;border-left:4px solid var(--rose);
+  }
+  .callout p{margin:0;font-size:17px;line-height:1.6}
+  .callout p + p{margin-top:12px}
+  .callout strong{color:#fff}
+
+  /* ---------- proposal ---------- */
+  .proposal{counter-reset:step;list-style:none;margin:24px 0 0;padding:0;display:grid;gap:14px}
+  .proposal li{
+    counter-increment:step;position:relative;padding:18px 20px 18px 62px;
+    border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);
+  }
+  .proposal li::before{
+    content:counter(step);position:absolute;left:18px;top:16px;
+    width:28px;height:28px;border-radius:50%;background:var(--rose-wash);
+    color:var(--rose-deep);font-weight:800;font-size:14px;
+    display:grid;place-items:center;font-family:var(--mono);
+  }
+  .proposal h3{margin:0 0 4px;font-size:16.5px;font-weight:800;letter-spacing:-.01em}
+  .proposal p{margin:0;font-size:15.5px;color:var(--ink-soft)}
+
+  /* ---------- code ---------- */
+  pre{
+    margin:20px 0 0;padding:18px 20px;overflow-x:auto;
+    background:#141016;color:#f0e6ec;border-radius:var(--radius);
+    font-family:var(--mono);font-size:13.5px;line-height:1.7;
+    border-left:4px solid var(--rose-deep);
+  }
+  code{font-family:var(--mono);font-size:.92em;background:var(--rose-wash);
+    padding:.1em .36em;border-radius:5px;color:#7d1250;
+    white-space:nowrap;overflow-wrap:normal;word-break:normal}
+  pre code{background:none;padding:0;color:inherit;font-size:inherit}
+
+  /* ---------- limits ---------- */
+  .limits{
+    margin:20px 0 0;padding:20px 22px;border:1px dashed #d8cdd6;border-radius:var(--radius);
+    background:var(--paper-2);
+  }
+  .limits h3{margin:0 0 10px;font-size:15px;font-family:var(--mono);letter-spacing:.08em;
+    text-transform:uppercase;color:var(--muted)}
+  .limits ul{margin:0;padding-left:20px;color:var(--ink-soft);font-size:15.5px}
+  .limits li{margin:0 0 8px}
+  .limits li:last-child{margin-bottom:0}
+
+  footer{
+    margin-top:30px;background:var(--ink);color:#bdb2bb;
+    border-top:4px solid var(--rose);padding:30px 0 40px;
+  }
+  footer .wrap{font-size:14px}
+  footer p{margin:0 0 8px}
+  footer b{color:#fff}
+  footer a{color:var(--rose)}
+  .download{
+    display:inline-flex;align-items:center;gap:9px;margin:14px 0 0;
+    padding:10px 16px;border:1px solid #3a2f36;border-radius:9px;
+    color:#fff;text-decoration:none;font-weight:600;font-size:14px;
+    background:#1a151a;
+  }
+  .download:hover{border-color:var(--rose);color:var(--rose)}
+  .download:focus-visible{outline:3px solid var(--rose);outline-offset:3px}
+  .download svg{flex:0 0 auto}
+
+  @media (max-width:560px){
+    body{font-size:16px}
+    .wrap{padding:0 18px}
+    .cause{grid-template-columns:30px 1fr;gap:12px}
+    .proposal li{padding-left:20px}
+    .proposal li::before{position:static;display:inline-grid;margin-bottom:8px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{animation:none!important;transition:none!important}
+  }
+</style>
+</head>
+<body>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="brand">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <g fill="none" stroke="#ff75c1" stroke-width="1.8" stroke-linecap="round">
+          <path d="M16 19c-3.4-1.2-5-4.2-4.3-7.4C12.4 8.4 14 6.6 16 6c2 1 3.6 2.8 4.3 5.6C21 14.8 19.4 17.8 16 19Z"/>
+          <path d="M16 19c-2.6 0-4.6-1.4-5.6-3.6M16 19c2.6 0 4.6-1.4 5.6-3.6M16 6c-1 1.6-1.4 3.4-1.2 5.4M16 6c1 1.6 1.4 3.4 1.2 5.4"/>
+          <path d="M16 19v9"/>
+          <path d="M16 23c-2.6 0-4.4-1-5.4-2.6M16 25c2.4 0 4.2-.9 5.2-2.4"/>
+        </g>
+      </svg>
+      <span>Gentle<span class="g2">Graph</span></span>
+    </div>
+
+    <p class="kicker">Diagnóstico medido · Rendimiento</p>
+    <h1>Las consultas impact en frío agotan el tiempo antes de empezar a trabajar</h1>
+    <p class="standfirst">
+      Una consulta <code style="background:#2a2129;color:#ffb3dd">impact</code> en frío responde
+      <code style="background:#2a2129;color:#ffb3dd">unknown</code> en proyectos de cincuenta
+      ficheros. El presupuesto nunca fue el problema. El presupuesto estaba midiendo lo que no era.
+    </p>
+
+    <p class="meta">
+      <span>Commit <b>0c286bf</b></span>
+      <span>Medido <b>2026-11-28</b></span>
+      <span>Repositorio <b>Gentle-Graph</b></span>
+    </p>
+    <p class="meta" style="margin-top:10px">
+      <span>Autor <b>CODY</b> · arquitecto senior · equipo <b>_00</b></span>
+      <span>Idioma <b>es-ES</b></span>
+      <span><a href="index.html" hreflang="en" lang="en" style="color:#ff75c1">Read in English</a></span>
+    </p>
+  </div>
+</header>
+
+<div class="verdict">
+  <div class="wrap">
+    <p>
+      <strong>Veredicto.</strong> Cargar el motor por sí solo cuesta 1428–1480 ms. El presupuesto
+      es de 1500 ms y además tiene que cubrir el arranque del proceso, los subprocesos de Git y la
+      propia consulta. La consulta no es lenta: no se le da la oportunidad de empezar.
+    </p>
+  </div>
+</div>
+
+<main class="wrap">
+
+  <section>
+    <h2>Resumen</h2>
+    <p class="h2sub">Tres causas, una raíz</p>
+    <p class="lede">
+      Una consulta <code>impact</code> en frío devuelve
+      <code>{ mode: "unknown", indexed: null, partial: true }</code>
+      en repositorios de tan solo 50 ficheros. El presupuesto de 1500 ms de
+      <code>lib/gentle-graph/query-session.ts</code> cubre cuatro costes distintos a la vez. La
+      evaluación de módulos del motor consume por sí sola casi todo, así que la consulta a menudo
+      se rinde antes de empezar a indexar.
+    </p>
+    <p>
+      Con el presupuesto ampliado en una copia desechable, esas mismas consultas
+      <strong>terminan correctamente</strong> en 887–1765 ms. No es un defecto de corrección. Es un
+      presupuesto que no se corresponde con el trabajo que pretende acotar.
+    </p>
+
+    <div class="metrics">
+      <div class="metric">
+        <span class="num rose">1472 ms</span>
+        <span class="lbl">Evaluación de módulos del motor, repetida con los ficheros ya en la caché del sistema</span>
+      </div>
+      <div class="metric">
+        <span class="num">1500 ms</span>
+        <span class="lbl">El presupuesto completo, para arranque, Git, indexación y consulta</span>
+      </div>
+      <div class="metric">
+        <span class="num">1088 ms</span>
+        <span class="lbl">Tiempo de consulta sobre un proyecto de tres ficheros</span>
+      </div>
+      <div class="metric">
+        <span class="num">46%</span>
+        <span class="lbl">Tiempo extra para un proyecto 185 veces mayor: 3 ficheros frente a 555</span>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Las tres causas</h2>
+    <p class="h2sub">Separadas y ponderadas</p>
+
+    <ol class="causes">
+      <li class="cause root">
+        <span class="rank" aria-hidden="true">1</span>
+        <div>
+          <span class="tag">Causa raíz</span>
+          <h3>Diseño: un presupuesto para cuatro costes</h3>
+          <p>
+            <code>query-session.ts</code> inicia un temporizador de 1500 ms;
+            <code>query-worker.ts</code> fija una fecha límite interna de 1450 ms para responder
+            antes de que el padre se rinda. Dentro de esa única ventana están el arranque del
+            proceso, la evaluación de módulos, los subprocesos de Git y la consulta.
+          </p>
+          <p>
+            La evaluación de módulos domina, y no es la caché de disco: repetir el import con los
+            ficheros ya en caché siguió midiendo 1472 ms. El coste es evaluar el grafo de módulos.
+            Tampoco se puede culpar a un módulo concreto: medidos por separado, cada uno cuesta
+            entre 883 y 1935 ms, así que cargar cualquiera de ellos consume lo que el presupuesto
+            entero permite.
+          </p>
+        </div>
+      </li>
+
+      <li class="cause">
+        <span class="rank" aria-hidden="true">2</span>
+        <div>
+          <span class="tag">Umbral</span>
+          <h3>Calibrado sin separar arranque de trabajo</h3>
+          <p>
+            El número de ficheros apenas mueve el resultado. Tres ficheros cuestan 1088 ms; 555
+            ficheros cuestan 1593 ms. Una diferencia de 185 veces en el tamaño del proyecto cambia
+            el tiempo transcurrido un 46%. El presupuesto está pagando el arranque, no el grafo.
+          </p>
+        </div>
+      </li>
+
+      <li class="cause">
+        <span class="rank" aria-hidden="true">3</span>
+        <div>
+          <span class="tag">Factor agravante</span>
+          <h3>El hardware, que lo empeora pero no lo causó</h3>
+          <p>
+            Las mediciones se tomaron en un Intel Core i3-6006U (4 hilos) con carga media de entre
+            16 y 20, sobresuscrito entre cuatro y cinco veces. En una máquina ociosa el mismo
+            trabajo probablemente cabría en 1500 ms y seguiría sin margen, porque el arranque por
+            sí solo consume la mayor parte del presupuesto.
+          </p>
+        </div>
+      </li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Evidencia</h2>
+    <p class="h2sub">El tamaño no es lo que cuesta</p>
+    <p>
+      Cada repositorio de abajo se generó para la prueba, con el worker cerrado antes de cada
+      corrida, así que toda medición es un arranque en frío real.
+    </p>
+
+    <div class="tablewrap">
+      <table>
+        <caption>Consulta impact en frío, tres corridas por tamaño de proyecto, en milisegundos</caption>
+        <thead>
+          <tr>
+            <th scope="col">Ficheros</th>
+            <th scope="col">Corrida 1</th>
+            <th scope="col">Corrida 2</th>
+            <th scope="col">Corrida 3</th>
+            <th scope="col">Mediana</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">3</th>
+            <td class="num">1212</td>
+            <td class="num">1088</td>
+            <td class="num">887</td>
+            <td class="num good">1088</td>
+          </tr>
+          <tr>
+            <th scope="row">50</th>
+            <td class="num">1738</td>
+            <td class="num">1566</td>
+            <td class="num">1308</td>
+            <td class="num good">1566</td>
+          </tr>
+          <tr>
+            <th scope="row">555</th>
+            <td class="num">1593</td>
+            <td class="num">1265</td>
+            <td class="num">1765</td>
+            <td class="num good">1593</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <p>
+        <strong>La señal más clara de que el tiempo de espera no es una medición:</strong> en todas
+        las corridas que fallan, el tiempo transcurrido aterriza en 1502–1530 ms. Eso es el
+        temporizador cortando, no el motor terminando.
+      </p>
+      <p>
+        Es también la razón de que el fallo sea intermitente y no constante. Dos corridas completas
+        consecutivas de la suite sobre el mismo checkout dieron 73/73 y 72/73. Un defecto
+        intermitente en CI es peor que uno determinista: nadie lo investiga y todo el mundo aprende
+        a relanzar el job.
+      </p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Efecto</h2>
+    <p class="h2sub">Una respuesta plausible a la pregunta equivocada</p>
+    <p>
+      La degradación es silenciosa y semánticamente falsa. <code>mode: "unknown"</code> junto con
+      <code>partial: true</code> se lee como «no hay resultados» para un consumidor razonable, no
+      como «me rendí». Un llamador no puede distinguir una respuesta vacía de una rendición, así
+      que nunca reintenta ni amplía su búsqueda.
+    </p>
+  </section>
+
+  <section>
+    <h2>Propuesta</h2>
+    <p class="h2sub">Arreglar la forma, no el número</p>
+    <ol class="proposal">
+      <li>
+        <h3>Hacer que el presupuesto sea de trabajo, no de proceso</h3>
+        <p>
+          Iniciar el temporizador después de que el motor esté cargado y el worker listo, para que
+          el arranque no pueda consumir la asignación destinada a indexar.
+        </p>
+      </li>
+      <li>
+        <h3>Reportar arranque y trabajo por separado</h3>
+        <p>
+          Usar las marcas <code>graphProfile</code> que el worker ya emite para
+          <code>scope</code> y <code>reply</code>. No hace falta instrumentación nueva.
+        </p>
+      </li>
+      <li>
+        <h3>Hacer que <code>unknown</code> sea distinguible de «no hay resultados»</h3>
+        <p>Un consumidor debe poder reintentar en lugar de leer un falso negativo.</p>
+      </li>
+    </ol>
+    <p style="margin-top:20px">
+      Subir el número por sí solo ocultaría el síntoma. El coste es el arranque, así que las
+      consultas en frío seguirían rozando cualquier nuevo límite que se elija.
+    </p>
+  </section>
+
+  <section>
+    <h2>Reproducción</h2>
+    <p class="h2sub">Determinista, y no depende de la máquina</p>
+<pre><code># Generar un repositorio de N ficheros, cerrando el worker antes de cada corrida
+git init -q .
+for i in $(seq 1 50); do echo "export function f$i() {}" &gt; f$i.ts; done
+printf 'import { helper } from "./support";\nexport function targetFn() { return helper(); }\n' &gt; billing.ts
+echo 'export function helper() {}' &gt; support.ts
+git add . &amp;&amp; git commit -qm fixture</code></pre>
+    <p style="margin-top:18px">
+      Después, llamar a <code>sessionQueryDetails({ kind: "impact", root, term: "targetFn" })</code>
+      y a <code>closeQuerySessions()</code> entre corridas. Reproducido sobre <code>main</code>
+      limpio extraído con <code>git archive</code> a un directorio temporal, tanto con
+      <code>node_modules</code> como sin él.
+    </p>
+    <p>
+      La prueba que falla es
+      <code>reports cold query telemetry and finds an untracked consumer in a fresh worktree</code>
+      en <code>tests/gentle-graph.test.ts</code>, que afirma <code>mode === "jit"</code>. Es
+      intermitente, así que una única corrida en verde no la descarta.
+    </p>
+  </section>
+
+  <section>
+    <h2>Alcance de este informe</h2>
+    <p class="h2sub">Lo que no afirma</p>
+
+    <div class="limits">
+      <h3>Límites declarados</h3>
+      <ul>
+        <li>
+          Los números proceden de una única máquina sobrecargada y por tanto son un techo, no un
+          caso típico. La conclusión sobre el diseño no depende de ellos: el arranque por sí solo
+          excede el presupuesto incluso en la medición más baja.
+        </li>
+        <li>
+          <code>scripts/bench-jit.mjs</code> impone <code>coldGuideMs: 150</code> y
+          <code>architectureMs: 15</code>. Ambos fallan también sobre <code>main</code> limpio, con
+          la guía en frío en p95 entre 458 y 656 ms. Es un defecto separado: una puerta de
+          contribución que bloquea de forma visible, en lugar de comportamiento de producción que
+          degrada en silencio.
+        </li>
+        <li>
+          Este documento no propone corrección para ninguno de los dos defectos, y no se cambió nada
+          del motor para producir estas mediciones más allá de ampliar temporalmente el presupuesto
+          en una copia desechable.
+        </li>
+      </ul>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><b>Gentle Graph</b> — grafo de código y guía de reutilización para agentes de Gentle Shell.</p>
+    <p>Diagnóstico medido sobre el commit <b>0c286bf</b> el 2026-11-28. Las rutas son relativas al repositorio.</p>
+    <p style="margin-top:4px">Autoría: <b>CODY</b>, arquitecto senior — equipo <b>_00</b>, colaborando con Gentle Graph. Versión en inglés: <a href="index.html" hreflang="en" lang="en">index.html</a>.</p>
+    <a class="download" href="cold-impact-timeout_es-ES.md" download>
+      <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 2v8m0 0L5 7m3 3 3-3"/><path d="M2.5 12.5v1h11v-1"/>
+      </svg>
+      Descargar en Markdown
+    </a>
+  </div>
+</footer>
+
+</body>
+</html>
