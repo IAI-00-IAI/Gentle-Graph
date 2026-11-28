@@ -1,6 +1,16 @@
 import path from "node:path";
-import { typescript } from "./typescript.ts";
-import { extractCalls, sourceFile, stripCommentsAndStrings } from "./lexer-core.ts";
+// The TypeScript adapter is injected by the registry, never imported: the
+// registry loads adapters with require(), and a static import here would make
+// svelte.ts depend on a sibling that require() may still be finishing. The same
+// pattern the registry already uses to hand `lexicalTS` to parseSourceFile.
+type TSAdapter = (typeof import("./typescript.ts"))["typescript"];
+let injected: TSAdapter | undefined;
+export function useTypeScriptAdapter(adapter: TSAdapter) { injected = adapter; }
+function ts(): TSAdapter {
+  if (!injected) throw new Error("The Svelte adapter needs the TypeScript adapter; the registry must call useTypeScriptAdapter first.");
+  return injected;
+}
+import { extractCalls, sourceFile } from "./lexer-core.ts";
 import { routeNamespace } from "./svelte-routes.ts";
 import type { CodeSymbol, SymbolKind } from "../types.ts";
 import type { LanguageAdapter } from "./types.ts";
@@ -80,7 +90,7 @@ export const svelte: LanguageAdapter = {
     // `$lib` follows the standard SvelteKit layout through the TypeScript
     // resolver. Custom `svelte.config.js` aliases stay unresolved because this
     // hook receives no project root; see README limitations.
-    return typescript.resolveRelativeImport?.(file, spec, files) ?? null;
+    return ts().resolveRelativeImport?.(file, spec, files) ?? null;
   },
   parse(root, file, content) {
     const { result, add } = sourceFile(file, content, "svelte");
@@ -91,7 +101,7 @@ export const svelte: LanguageAdapter = {
     // TypeScript. Handled before the script loop, or a string literal containing
     // `<script>` in that module would be parsed twice.
     if (runesModule.test(file)) {
-      const parsed = typescript.parse(root, file + ".ts", content);
+      const parsed = ts().parse(root, file + ".ts", content);
       result.imports.push(...parsed.imports);
       result.exports.push(...parsed.exports);
       for (const symbol of parsed.symbols) result.symbols.push({ ...symbol, file, id: file + "#" + symbol.name });
@@ -105,7 +115,7 @@ export const svelte: LanguageAdapter = {
     for (const match of withoutStyles.matchAll(scriptBlock)) {
       const start = (match.index ?? 0) + match[0].indexOf(">") + 1;
       const padding = "\n".repeat(lineAt(withoutStyles, start));
-      const parsed = typescript.parse(root, file + ".ts", padding + match[1]);
+      const parsed = ts().parse(root, file + ".ts", padding + match[1]);
       result.imports.push(...parsed.imports);
       result.exports.push(...parsed.exports);
       for (const symbol of parsed.symbols) result.symbols.push({ ...symbol, file, id: file + "#" + symbol.name });
@@ -202,9 +212,11 @@ function addSlots(template: string, component: string, add: (name: string, kind:
 // Svelte 5 runes carry the reactive contract of a component. They are recorded
 // per family plus one symbol per binding, all with real source lines.
 function recordRunes(add: (name: string, kind: SymbolKind, line: number, end: number, exported: boolean, calls?: string[]) => unknown, component: string, scannable: string) {
-  // Runes inside `// $state(...)` or a string are not runes. Mask both, keeping
-  // every offset so recorded lines still point at the real source.
-  scannable = stripCommentsAndStrings(scannable, "typescript");
+  // A rune inside a comment is not a rune. Only comments are masked: masking
+  // strings too would erase `dispatch("name")` payloads and every literal the
+  // event and prop readers depend on.
+  scannable = scannable.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, " "))
+    .replace(/(^|[^:"'`\\])\/\/[^\n]*/g, (m, lead) => lead + " ".repeat(m.length - lead.length));
   const firstLine = new Map<string, number>();
   for (const match of scannable.matchAll(runeCall)) {
     const family = match[1];

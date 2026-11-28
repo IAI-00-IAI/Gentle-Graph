@@ -2,7 +2,7 @@ import { parseWithCompilerWorker } from "../compiler-client.ts";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { findBraceBlockEnd, sourceFile } from "./lexer-core.ts";
-import { routeFileNamespace } from "./svelte.ts";
+import { routeFileNamespace } from "./svelte-routes.ts";
 import type { LanguageAdapter } from "./types.ts";
 import type { SymbolKind } from "../types.ts";
 
