@@ -1,4 +1,4 @@
-# Proposal: recalibrate the cold-guide gate, and a separate bug in its invocation
+# Proposal: the cold-guide gate is hardware-dependent, and a separate bug in its invocation
 
 **Status: proposal for maintainer review. Nothing changed.**
 
@@ -8,14 +8,22 @@ Senior Architect (_00_ team), collaborating with Gentle Graph.
 ## Summary
 
 `CONTRIBUTING.md:23` requires `node scripts/bench-jit.mjs 30000 --check` with
-`coldGuideMs` p95 below 150 ms. On the machine where this was measured, that
-gate fails at **1458 ms p95**, and it also fails with the script's own default
-of 5000 files at **526 ms p95**. `git grep` alone is ~280 ms at 5000, so no
-fixture size reaches 150 ms here.
+`coldGuideMs` p95 below 150 ms.
 
-The gate cannot currently be passed, by anyone, regardless of the quality of
-their change. What is missing is not a new number but a reference: the
-measurement, on the machine where 150 was chosen, that shows it was reachable.
+The same commit produces **p95 1458 ms** on a machine at load average 15-20 and
+**p95 121-125 ms** on an idle one, five consecutive runs each. The gate passes on
+the second and fails on the first, for identical code. So the threshold is not
+miscalibrated — it is **hardware-dependent in a way the gate does not state**, and
+a contributor on a busy or shared machine cannot tell whether their change is fine.
+
+That does not make the gate useless. It makes its result uninterpretable without
+the hardware that produced it, which is the one thing `CONTRIBUTING.md` does not
+ask a contributor to record precisely (`":24"` asks for the OS, not the load).
+
+> **Self-correction, recorded because it shaped this document.** My first version
+> reported "the gate cannot be passed by anyone" and blamed the threshold, on
+> measurements taken only under load. An idle run disproved it. Everything below
+> now carries both columns.
 
 ## What the gate measures, and what was verified
 
@@ -36,48 +44,93 @@ mismeasuring startup, and it is not mismeasuring the wrong scope.
 ## Measurements
 
 Each sample runs in a fresh Node process, as the script does. Numbers are
-milliseconds, on a 4-thread Intel i3-6006U with a load average of 15-20, so they
-are a ceiling rather than a typical case.
+milliseconds, reported for both hosts because the contrast is the finding.
 
-| Fixture | coldGuideMs median | p95 | gate |
+**Host A** — development machine, 4-thread Intel i3-6006U, load average 15-20.
+**Host B** — idle machine, 4-thread AMD Athlon 200GE, load average 0.9.
+
+| Fixture | Host A p95 | Host B p95 | Limit |
 | --- | --- | --- | --- |
-| 30000 files | 1189 | 1458 | fail |
-| 5000 files | 425 | 526 | fail |
+| 30000 files | 1458 (fail) | 121-125 (pass) | 150 |
+| 5000 files | 526 (fail) | not measured | 150 |
 
-Decomposed at 30000 files:
+Five consecutive `--check` runs on Host B all passed, with medians between 115
+and 118 ms and p95 between 119 and 132 ms.
 
-| Stage | Measured |
-| --- | --- |
-| `gitInventory` | 170 |
-| `listWorkspaceFiles` | 343 |
-| `syncGraphIndex` | 778, indexing 0 files |
-| `detectArchitecture` | 63 |
-| `graphGuide` total | ~1075 |
+> **Correction.** An earlier version of this document decomposed the budget on Host A
+> and reported `syncGraphIndex` at 778 ms. Re-measured on Host B the same stage takes
+> 85-114 ms. That figure was an artefact of the host, not a property of the engine, and
+> the sections below are rewritten around the Host B numbers. Host A numbers are kept
+> only to show the spread.
 
-And the dominant cost, measured on its own:
+Decomposed at 30000 files, idle machine (AMD Athlon 200GE, load 0.9):
+
+| Stage | Idle machine | Dev machine (load 15-20) |
+| --- | --- | --- |
+| `gitWorkspaceInventory` (reads `.git/index`) | 68-71 | 170 |
+| `listWorkspaceFiles` | 18 | 343 |
+| `syncGraphIndex` | 85-114 | 778 |
+| `detectArchitecture` | 63 (cold) | 63 |
+| `graphGuide` cold, whole process | 120-124 | 1458 (p95) |
+
+And the cost that dominates the query phase, measured on its own:
 
 ```
-git grep --untracked -I -l -F -e "billing" -- "*.ts"
-  30000 files:  1392 / 1745 / 1460
-   5000 files:   294 /  278 /  282
-git ls-files
-  30000 files:    38 / 52
+gitWorkspaceInventory / git ls-files
+git grep -F -e "billing" over 30000 .ts files
 ```
 
-## The two findings worth a decision
+| Operation | Idle machine | Dev machine |
+| --- | --- | --- |
+| `gitWorkspaceInventory` | 71 ms | 170 ms |
+| `gitGrepFilesSync("billing")` | 279 ms | 1392-1745 ms |
 
-### 1. `syncGraphIndex` spends 72% of the budget indexing nothing
+## The findings worth a decision
 
-At 30000 files it takes 778 ms and reports **0 indexed files**. It is not
-indexing; it is selecting the neighbourhood, and that selection is dominated by
-`git grep`. The engine switches to JIT above 500 files (`indexer.ts:251,258`).
+### 1. `syncGraphIndex` reports 0 indexed files, and that is correct
 
-A function named `syncGraphIndex` that indexes nothing and consumes most of the
-cold-guide budget is a name that misdescribes its work. Whether that is expected
-behaviour or a defect is a design decision, not a measurement, so it is raised
-here rather than changed.
+My first reading of this was wrong and it is worth recording. `syncGraphIndex`
+returned 0 indexed files on a 30000-file worktree, and I read that as a function
+denying its name.
 
-### 2. The `--check` invocation crashes without a file count
+It is not. `discoverScope` computes the dirty set first; on a clean, already
+indexed worktree that set is empty, so there is nothing to index. Reporting 0 is
+the truthful answer, and the 85-114 ms on an idle machine is the scope discovery
+itself: reading `.git/index` directly on Linux, filtering eligible paths, and
+separating tests, manifests and contracts.
+
+What remains worth asking is narrower: whether that discovery needs to run on
+every cold query at all, or whether its result could outlive a single process.
+
+The engine switches to JIT above 500 files (`indexer.ts:251,258`).
+
+### 2. `git grep` is the largest single cost, and the guide only needs its result
+
+`gitGrepFilesSync` is not part of `syncGraphIndex`; it belongs to
+`searchFrontier` (`query-shared.ts:36`), which finds the files containing a term
+before indexing only those. That is the right shape — grep by content, index the
+hits — but it pays for a full scan every time the term is not already searched in
+this process.
+
+| | Idle | Dev |
+| --- | --- | --- |
+| `git grep` one literal over 30000 files | 279 ms | 1392-1745 ms |
+| `git ls-files` (paths only) | 71 ms | 38-52 ms |
+
+The two are not interchangeable: `ls-files` lists paths, grep filters by content,
+and the guide needs the latter. So the question is not "replace grep with ls-files"
+but whether the per-term result can be cached across queries inside one worktree
+rather than recomputed per process.
+
+The guide's own cache is effective within a process, which bounds the cost:
+
+```
+first graphGuide (cold)     160 ms
+second (same process)       117 ms
+third                        11 ms
+```
+
+### 3. The `--check` invocation crashes without a file count
 
 ```
 $ node scripts/bench-jit.mjs --check
@@ -95,15 +148,17 @@ bundling it with a threshold change would mix two behaviours in one review.
 
 1. **Is there a reference run of this bench from the machine where
    `coldGuideMs: 150` was set?** Without it, "threshold set wrong" and "different
-   hardware" cannot be distinguished: 30000 gives p95 1458 ms and 5000 gives
-   p95 526 ms here, and `git grep` alone is ~280 ms at 5000, so no fixture size
-   reaches 150 on this machine. **This is the only question that closes the case.**
+   hardware" cannot be distinguished, and this is no longer hypothetical: the same
+   commit measures p95 **1458 ms** on a machine at load 15-20 and p95 **121-125 ms**
+   on an idle one, against a 150 ms limit. The gate passes on the second and fails on
+   the first, for identical code. **This is the only question that closes the case.**
 
-2. **Should neighbourhood selection count against the cold-guide budget?** At
-   30000 files it is 778 ms of `syncGraphIndex` plus `git grep` time, which is
-   most of the budget while indexing zero files. `docs/benchmarks.md:12` says
-   path discovery counts; this asks whether that is still the intent now that
-   the cost is measured.
+2. **Should the per-term `git grep` result outlive a single process?** On an idle
+   machine the cold guide is 120-124 ms against a 150 ms limit: it passes with about
+   20% margin. `git grep` one literal over 30000 files is 279 ms of that path, and
+   the guide already caches within a process (160 → 117 → 11 ms). The question is
+   whether that cache could live in the worktree rather than the process, which would
+   also widen the margin that today a 25 ms regression would consume.
 
 3. **Should the gate run at 30000 or 5000?** Both are documented
    (`docs/benchmarks.md:8-9`) and `CONTRIBUTING.md:23` requires 30000. If 30000
