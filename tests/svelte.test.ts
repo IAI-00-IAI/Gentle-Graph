@@ -6,6 +6,7 @@ import { it, type TestContext } from "node:test";
 import { graphGuide, graphImpact, graphInspect } from "../lib/gentle-graph/index.ts";
 import { clearMemoryCache } from "../lib/gentle-graph/store.ts";
 import { isIndexableFile, isTestFile, parseSourceFile, resolveImport } from "../lib/gentle-graph/languages/registry.ts";
+import { routeNamespace as routeNamespaceForTest } from "../lib/gentle-graph/languages/svelte-routes.ts";
 
 function project(t: TestContext, files: Record<string, string>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gentle-svelte-"));
@@ -247,4 +248,68 @@ it("a file rendering one component twice keeps every prop it passes", t => {
     const [prop] = graphInspect("Card.prop." + name, opts);
     assert(prop?.callers.some(c => c.name === "+page"), "missing caller for prop " + name);
   }
+});
+
+// --- Review findings from PR #23/#25: eight reproduced defects ---
+
+it("a handler attribute is not also a prop", () => {
+  // `onclick={doStuff}` is an event binding, not a prop named onclick.
+  const parsed = parseSourceFile(".", "src/lib/A.svelte",
+    '<script>\n  import C from "./C.svelte";\n</script>\n<C onclick={doStuff} />');
+  const calls = parsed.symbols.find(s => s.name === "A")!.calls;
+  assert(!calls.includes("C.prop.onclick"), "onclick must not become a prop");
+  assert(calls.includes("doStuff"), "the handler itself is still a call");
+});
+
+it("template text is never a contract edge", () => {
+  // Text that looks like a binding inside markup is prose, not an edge.
+  const parsed = parseSourceFile(".", "src/lib/I.svelte",
+    '<script>\n  import C from "./C.svelte";\n</script>\n<p>on:click={fake}</p>\n<C />');
+  const calls = parsed.symbols.find(s => s.name === "I")!.calls;
+  assert(calls.includes("C"), "the real component edge survives");
+  assert(!calls.includes("fake"), "prose must not become a call");
+});
+
+it("a block-bodied handler is read as a handler, not a prop", () => {
+  const parsed = parseSourceFile(".", "src/lib/J.svelte",
+    '<script>\n  import C from "./C.svelte";\n</script>\n<C on:click={() => { go(); }} />');
+  const calls = parsed.symbols.find(s => s.name === "J")!.calls;
+  assert(calls.includes("C.event.click"), "the event edge is recorded");
+  assert(calls.includes("go"), "the callee inside the body is read");
+  assert(!calls.some(c => c.startsWith("C.prop.")), "no prop from a handler body");
+});
+
+it("component attributes may span lines", () => {
+  const parsed = parseSourceFile(".", "src/lib/H.svelte",
+    '<script>\n  import C from "./C.svelte";\n</script>\n<C\n  title="x"\n  count={2}\n/>');
+  const calls = parsed.symbols.find(s => s.name === "H")!.calls;
+  assert(calls.includes("C.prop.title"), "title is read across lines");
+  assert(calls.includes("C.prop.count"), "count too");
+});
+
+it("a route matcher does not distort the route key", () => {
+  // `[id=integer]` matches integers; the route key is still `:id`.
+  const ns = routeNamespaceForTest("src/routes/shop/[id=integer]/+page.svelte");
+  assert.equal(ns, "routes/shop/:id", "the matcher suffix is dropped");
+  const opt = routeNamespaceForTest("src/routes/[[lang=lang]]/x/+page.svelte");
+  assert.equal(opt, "routes/lang?/x", "optional matcher too");
+});
+
+it("a prop default containing a comma declares one prop, not fragments", () => {
+  const parsed = parseSourceFile(".", "src/lib/L.svelte",
+    '<script lang="ts">\n  let { point = f(1, 2), other = 0 } = $props();\n</script>');
+  const props = parsed.symbols.filter(s => s.name.includes(".prop.")).map(s => s.name);
+  assert.deepEqual(props.sort(), ["L.prop.other", "L.prop.point"], "one symbol per declared prop");
+});
+
+it("the route symbol is not a module export", () => {
+  const parsed = parseSourceFile(".", "src/routes/+page.svelte", "<h1>x</h1>");
+  assert(parsed.symbols.some(s => s.name === "routes"), "the route node still exists");
+  assert(!parsed.exports.includes("routes"), "but it is not a source export");
+});
+
+it("a runes module under tests/ is a test file", () => {
+  assert(isTestFile("src/lib/tests/fixture.svelte.ts"), "tests/ directory marks a runes module");
+  assert(isTestFile("src/lib/__tests__/fixture.svelte.ts"), "__tests__ too");
+  assert(!isTestFile("src/lib/fixture.svelte.ts"), "a sibling is production");
 });

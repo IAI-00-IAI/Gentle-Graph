@@ -36,7 +36,7 @@ function metadata(file: string) {
   // Runes modules (`foo.svelte.ts`) end in `.ts` but belong to Svelte semantics,
   // so they must be routed before the extension lookup. Resolved lazily, like
   // every other adapter, so a pure TypeScript repo never loads svelte.ts.
-  if (/\.svelte\.[cm]?[jt]s$/i.test(file)) return {id: "svelte", test: /\.(?:test|spec)\.svelte(?:\.[cm]?[jt]s)?$|(?:^|\/)(?:tests|__tests__)\/[^/]+\.svelte$/i};
+  if (/\.svelte\.[cm]?[jt]s$/i.test(file)) return {id: "svelte", test: /\.(?:test|spec)\.svelte(?:\.[cm]?[jt]s)?$|(?:^|\/)(?:tests|__tests__)\/[^/]+\.svelte(?:\.[cm]?[jt]s)?$/i};
   return languageForExtension(path.posix.extname(file));
 }
 function loadAdapter(id: string): LanguageAdapter {

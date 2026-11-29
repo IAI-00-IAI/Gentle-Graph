@@ -33,15 +33,38 @@ const snippetOpen = /\{#snippet\s+([\w$]+)/g;
 const renderTag = /\{@render\s+([\w$]+)/g;
 const namedSlot = /<slot\b[^>]*?\bname\s*=\s*["']([^"']+)["'][^>]*>/g;
 const defaultSlot = /<slot\b(?![^>]*?\bname\s*=)[^>]*>/g;
-const svelte4Event = /\bon:[a-z]+(?:\|[a-z]+)*\s*=\s*\{([^{}]*)\}/gi;
-const svelte5Event = /\bon(?:click|dblclick|input|change|submit|reset|keydown|keyup|keypress|focus|blur|mouseover|mouseenter|mouseleave|mousedown|mouseup|pointerdown|pointerup|touchstart|touchend|scroll|contextmenu)\s*=\s*\{([^{}]*)\}/gi;
+// A handler value may be an expression or a block: `{() => { go(); }}`. Capture
+// to the end of the attribute so callees inside a block are still read.
+const svelte4Event = /\bon:[a-z]+(?:\|[a-z]+)*\s*=\s*\{/gi;
+const svelte5Event = /\bon(?:click|dblclick|input|change|submit|reset|keydown|keyup|keypress|focus|blur|mouseover|mouseenter|mouseleave|mousedown|mouseup|pointerdown|pointerup|touchstart|touchend|scroll|contextmenu)\s*=\s*\{/gi;
 const handlerWord = /[A-Za-z_$]\w*/g;
 const handlerIgnored = new Set(["event", "target", "value", "true", "false", "null", "undefined", "preventDefault", "stopPropagation"]);
 const legacyProp = /^\s*export\s+let\s+([\w$]+)\s*(?::[^=;\n]+)?(?:=|;|$)/gm;
 const dispatchCall = /\bdispatch\s*\(\s*["']([\w$-]+)["']/g;
-// A component tag with its attribute list, so inline props can be read without
-// confusing them with the tag itself.
-const componentTagWithAttrs = /<([A-Z]\w*(?:\.\w+)*)\b([^>]*)>/g;
+// A component tag with its attribute list. `[^>]*` already spans newlines, so
+// multi-line attributes are read; `<` is excluded so a tag cannot swallow the
+// next one.
+const componentTagWithAttrs = /<([A-Z]\w*(?:\.\w+)*)\b((?:[^<>]|=>)*)>/g;
+// Everything that is markup rather than prose: one tag and its attributes.
+// A `{...}` expression may contain `>` (from `=>`) or a nested block, so the
+// tag is scanned with brace awareness instead of a character class.
+function markupTags(template: string): string[] {
+  const tags: string[] = [];
+  for (let i = 0; i < template.length; i++) {
+    if (template[i] !== "<") continue;
+    if (!/[A-Za-z]/.test(template[i + 1] ?? "")) continue;
+    let depth = 0, end = -1;
+    for (let j = i + 1; j < template.length; j++) {
+      const c = template[j];
+      if (c === "{") depth++;
+      else if (c === "}") depth--;
+      else if (c === ">" && depth <= 0) { end = j; break; }
+      else if (c === "<" && depth <= 0) break;
+    }
+    if (end > 0) { tags.push(template.slice(i, end + 1)); i = end; }
+  }
+  return tags;
+}
 const propAttribute = /(?:^|\s)(?:bind:)?([a-zA-Z_$][\w$-]*)\s*=/g;
 // Shorthand: `<Card {session} />` is sugar for `<Card session={session} />`.
 const shorthandProp = /(?:^|\s)\{([a-zA-Z_$][\w$]*)\}/g;
@@ -49,11 +72,12 @@ const shorthandProp = /(?:^|\s)\{([a-zA-Z_$][\w$]*)\}/g;
 // (`on:`, `bind:`, `use:`, `class:`, `transition:`, `in:`, `out:`, `animate:`,
 // `let:`, `style:`) are not props.
 const booleanProp = /(?:^|\s)([a-zA-Z_$][\w$-]*)(?=\s|\/?$)/g;
+// Any Svelte directive or event binding (`on:click`, `onclick`, `bind:value`,
+// `use:x`, `class:y`, `style:z`) is behaviour, never a data prop.
 const directive = /^(?:on|bind|use|class|transition|in|out|animate|let|style):/;
+const eventBinding = /^(?:on:|on(?:click|dblclick|input|change|submit|reset|keydown|keyup|keypress|focus|blur|mouseover|mouseenter|mouseleave|mousedown|mouseup|pointerdown|pointerup|touchstart|touchend|scroll|contextmenu)$)/i;
 // Component event listeners: `on:choose` or `on:choose|once`.
 const componentEventAttribute = /(?:^|\s)on:([\w$-]+)/g;
-// A listener is not a prop: `on:choose={h}` must not also yield a prop `on`.
-const eventAttribute = /(?:^|\s)on:[\w$-]+(?:\|[\w-]+)*/g;
 
 // One group per rune family, first occurrence wins for the aggregate symbol.
 const runeFamilies = ["props", "state", "derived", "effect", "inspect", "bindable", "host"] as const;
@@ -148,7 +172,9 @@ export const svelte: LanguageAdapter = {
       for (const event of events) body.calls.push(declared(target) + ".event." + event);
     // The route itself becomes addressable, so a page, its layout and its server
     // module all resolve to one queryable node instead of three unrelated files.
-    if (namespace) add(namespace, "class", 0, end, true, []);
+    // The route is a queryable identity, not a source-level export: a module's
+    // exports describe what it publishes, and a route publishes nothing.
+    if (namespace) add(namespace, "class", 0, end, false, []);
     return result;
   }
 };
@@ -158,10 +184,26 @@ function addRenders(template: string, calls: string[]) {
 }
 
 function addEventHandlers(template: string, calls: string[]) {
+  // Only markup carries handlers. Scanning prose would read "on:click={fake}"
+  // written inside a paragraph as a real binding.
+  const markup = markupTags(template).join("\n");
   for (const pattern of [svelte4Event, svelte5Event])
-    for (const match of template.matchAll(pattern))
-      for (const word of match[1].match(handlerWord) ?? [])
+    for (const match of markup.matchAll(pattern)) {
+      // The pattern ends on the opening brace, so `expressionAt` starts there.
+      const body = expressionAt(markup, (match.index ?? 0) + match[0].length - 1);
+      for (const word of (body.match(handlerWord) ?? []))
         if (!handlerIgnored.has(word) && !calls.includes(word)) calls.push(word);
+    }
+}
+
+// Returns the text inside the brace starting at `open`, honouring nesting.
+function expressionAt(text: string, open: number): string {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}" && --depth === 0) return text.slice(open + 1, i);
+  }
+  return text.slice(open + 1);
 }
 
 function addSnippets(template: string, calls: string[], file: string, symbols: CodeSymbol[]) {
@@ -274,17 +316,18 @@ function recordDispatchedEvents(add: (name: string, kind: SymbolKind, line: numb
 // A component tag may pass props inline. Recording each one against the prop
 // symbol is what turns "this page uses Card" into "this page passes title".
 function recordPropUses(template: string, propsByComponent: Map<string, Set<string>>) {
-  for (const match of template.matchAll(componentTagWithAttrs)) {
+  for (const tag of markupTags(template)) {
+    const match = /^<([A-Z]\w*(?:\.\w+)*)\b([\s\S]*)>$/.exec(tag);
+    if (!match) continue;
     const component = match[1];
-    // Drop event listeners before reading attributes, so `on:choose` is not a prop.
-    const attributes = match[2].replace(eventAttribute, " ");
     const props = new Set<string>();
-    for (const attribute of attributes.matchAll(propAttribute)) props.add(attribute[1]);
+    for (const attribute of match[2].matchAll(propAttribute))
+      if (!eventBinding.test(attribute[1])) props.add(attribute[1]);
     // `{name}` passes the local binding as a prop of the same name.
-    for (const attribute of attributes.matchAll(shorthandProp)) props.add(attribute[1]);
+    for (const attribute of match[2].matchAll(shorthandProp)) props.add(attribute[1]);
     // A bare attribute passes `true`.
-    for (const attribute of attributes.matchAll(booleanProp))
-      if (!directive.test(attribute[1])) props.add(attribute[1]);
+    for (const attribute of match[2].matchAll(booleanProp))
+      if (!directive.test(attribute[1]) && !eventBinding.test(attribute[1])) props.add(attribute[1]);
     if (!props.size) continue;
     // The same component rendered twice keeps both sets: merging, not replacing.
     const known = propsByComponent.get(component);
@@ -316,7 +359,9 @@ function inlineProps(template: string): Map<string, Set<string>> {
 // `on:name={handler}` on a component tag means this file consumes that event.
 function inlineEvents(template: string): Map<string, Set<string>> {
   const found = new Map<string, Set<string>>();
-  for (const match of template.matchAll(componentTagWithAttrs)) {
+  for (const tag of markupTags(template)) {
+    const match = /^<([A-Z]\w*(?:\.\w+)*)\b([\s\S]*)>$/.exec(tag);
+    if (!match) continue;
     const events = new Set<string>();
     for (const attribute of match[2].matchAll(componentEventAttribute)) events.add(attribute[1]);
     if (!events.size) continue;

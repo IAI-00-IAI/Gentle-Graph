@@ -15,14 +15,19 @@ export function routeNamespace(file: string): string | undefined {
   return key ? "routes/" + key : "routes";
 }
 
+// A segment may carry a matcher: `[id=integer]` matches integers, `[[lang=lang]]`
+// is an optional language. The matcher constrains the value; the route key is still
+// the parameter name, so the suffix is dropped before normalising.
+const withoutMatcher = (name: string) => name.split("=")[0];
+
 function routeSegment(segment: string): string {
   const optionalRest = /^\[\[\.\.\.(.+)\]\]$/.exec(segment);
-  if (optionalRest) return "*" + optionalRest[1] + "?";
+  if (optionalRest) return "*" + withoutMatcher(optionalRest[1]) + "?";
   const rest = /^\[\.\.\.(.+)\]$/.exec(segment);
-  if (rest) return "*" + rest[1];
+  if (rest) return "*" + withoutMatcher(rest[1]);
   const optional = /^\[\[(.+)\]\]$/.exec(segment);
-  if (optional) return optional[1] + "?";
-  return segment.replace(/^\[(.+)\]$/, ":$1");
+  if (optional) return withoutMatcher(optional[1]) + "?";
+  return segment.replace(/^\[(.+)\]$/, (_, name) => ":" + withoutMatcher(name));
 }
 
 // Files an adapter other than Svelte owns (`.ts` server modules) still describe a
