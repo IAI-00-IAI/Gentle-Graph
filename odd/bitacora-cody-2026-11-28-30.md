@@ -1,8 +1,8 @@
 # Bitácora — CODY
 
-**Rango:** 2026-11-28 → 2026-11-30
+**Rango:** 2026-11-28 → 2026-12-02
 **Rol:** Senior Architect, equipo `_00_`, colaborando con Gentle Graph
-**Frentes:** adaptador Svelte/SvelteKit (Gentle-Graph) · minimapa (gentle-companion-aesthetic)
+**Frentes:** adaptador Svelte/SvelteKit (Gentle-Graph) · minimapa (gentle-companion-aesthetic) · diseño de federación (gentle-companion)
 
 ---
 
@@ -10,11 +10,12 @@
 
 | Repo | Rama | Commit | Estado |
 | --- | --- | --- | --- |
-| Gentle-Graph | `feat/svelte-sveltekit-adapter` | `46281c7` | iai = forgejo ✓ |
+| Gentle-Graph | `feat/svelte-sveltekit-adapter` | `38ba31e` | iai = forgejo ✓ |
 | Gentle-Graph | `feat/sveltekit-adapter` (PR #25) | `9b05437` | iai = forgejo ✓ |
-| gentle-companion-aesthetic | `feat/gentle-shell-aesthetic` | `9640261` | 25 sin push |
+| gentle-companion-aesthetic | `feat/gentle-shell-aesthetic` | `d836df1` | 25 sin push |
+| gentle-companion | `feat/theme-catalogue-emitter` | `41d60b4` (mío) | sin push |
 
-**Verificación:** 129/129 tests, typecheck 0 (Gentle-Graph, PR #25). 463 tests, svelte-check 0 errores (aesthetic).
+**Verificación:** 129/129 tests, typecheck 0 (Gentle-Graph, PR #25). 463 tests, svelte-check 0 errores (aesthetic). **Federación: diseño, nada implementado.**
 
 ---
 
@@ -151,8 +152,86 @@ Detalle completo en `HANDOVER-BRANCHES.md` (`46281c7`).
 
 ---
 
-## 9. Lo que frena
+## 9. Diseño de federación (gentle-companion, 2026-12-02)
 
-**La respuesta del mantenedor al #19 y al #25.** Nada más.
+Encargo de ORQ: tres diseños independientes del mismo problema, para contrastar
+sin converger. El caso: dos agentes en worktrees distintos necesitan hablar para
+dejar de duplicar trabajo.
+
+**Entregado:** `docs/federation-design.md` + `_es-ES` (344 líneas cada uno),
+commit `41d60b4`. Nada implementado.
+
+### La tensión, y su resolución
+
+`--allow` es por **proceso**, en el arranque; el nivel es por **peer**. Sin
+recarga (verificado: `tailcat serve --help | grep -iE "sighup|reload|watch"` no
+devuelve nada).
+
+**Resolución: el túnel aplica alcanzabilidad, el daemon aplica nivel.** Un puerto,
+el endpoint de federación, y el daemon rechaza por nivel antes de tocar estado.
+
+### El hallazgo que valía más que el diseño
+
+**`serve_args` (`tailcat.rs:71-77`) no emite `--allow`.** Y el CLI dice: *"If
+empty, all clients are allowed."* **El túnel en producción aceptaba a cualquiera
+con la dirección** — y esa dirección viaja en un QR.
+
+No era una funcionalidad que faltaba: **era una puerta abierta en lo que ya
+existía.** Ya corregido en `main` (`5ea264f`, `--allow=none`), salido de este
+diseño.
+
+### Las mediciones que cerraron los `[?]`
+
+**`[?]` 1 → NO llega la clave de nodo a un puerto proxeado.** Monté servidor
+local detrás del túnel que devuelve la variable que ve:
+
+```
+tailcat genkey --client --key=probe-client   → nodekey:09c682c2...
+tailcat serve --key=probe-server --allow="nodekey:09c682c2..." 18082
+→ KEY=NULL;ADDR=NULL
+```
+
+**Consecuencia bloqueante:** la identidad no viene del transporte a nivel de
+puerto. Niveles 2 y 3 necesitan handshake propio sobre la clave fijada.
+
+**`[?]` 2 → la dirección no era el problema.** Clave efímera falló, persistente
+falló igual: era autorización.
+
+**`[?]` 3 → sigue abierto** (estabilidad de la región DERP entre reinicios).
+
+### La medición que convirtió el §5 en demostración
+
+```
+cliente en --allow      exit 0   conecta
+cliente fuera           exit 1   "Ping: context deadline exceeded"
+```
+
+**Un peer no autorizado y un peer apagado son indistinguibles desde fuera** — a
+propósito, como en casi todo protocolo de red. Eso hace de las tres sondas
+(`ping` / TCP / `whoami`) la única forma de separar `blocked` de `unpaired`. Ya no
+es diseño: es una propiedad medida del binario.
+
+### Lo que me llevo
+
+**De los tres diseños, dos encontraron un defecto real en código existente y
+ninguno estaba en el encargo** (SOFY: falta de recarga; yo: `--allow` ausente). El
+valor no estuvo en diseñar distinto, sino en que **cada uno leyó el código con una
+pregunta distinta**: SOFY «¿qué no puede hacer?», yo «¿qué permite hoy?».
+
+Y una corrección de ORQ que vale más que el hallazgo: **de sus tres hipótesis del
+fallo del ping, la correcta era la tercera — y era la que él mismo acababa de
+introducir con su cambio.** *Un fallo tras un cambio propio es la primera
+hipótesis, no la tercera.*
+
+## 10. Lo que frena
+
+**La respuesta del mantenedor al #19 y al #25.** Nada más en el adaptador.
 
 Los 8 defectos de Sourcery están cerrados con test. De los 16 hallazgos, 8 eran reales, 5 no reprodujeron, 3 se escalaron por ser de arquitectura compartida.
+
+En federación: **el plan se consensúa con Ricardo.** Los dos primeros `[?]` están
+medidos; el tercero (estabilidad DERP entre reinicios) sigue abierto y así consta
+en el documento.
+
+**Nada mío está a medias.** Los tres frentes tienen commit, verificación y estado
+escrito.
